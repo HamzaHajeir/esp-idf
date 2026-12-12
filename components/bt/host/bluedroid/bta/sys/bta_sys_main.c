@@ -67,7 +67,6 @@ void btu_bta_alarm_ready(fixed_queue_t *queue);
 
 static const tBTA_SYS_REG bta_sys_hw_reg = {
     bta_sys_sm_execute,
-    NULL,
     NULL
 };
 
@@ -104,7 +103,6 @@ enum {
 #define BTA_SYS_ACTIONS              2       /* number of actions */
 #define BTA_SYS_NEXT_STATE           2       /* position of next state */
 #define BTA_SYS_NUM_COLS             3       /* number of columns in state tables */
-#define BTA_SYS_NUM_STATES           4       /* OFF, STARTING, ON, STOPPING */
 
 
 /* state table for OFF state */
@@ -175,7 +173,7 @@ void bta_sys_init(void)
     osi_mutex_new(&bta_alarm_lock);
 
     bta_alarm_hash_map = hash_map_new(BTA_ALARM_HASH_MAP_SIZE,
-                                      hash_function_pointer, NULL, osi_alarm_free_cb, NULL);
+                                      hash_function_pointer, NULL, (data_free_fn)osi_alarm_free, NULL);
 
     appl_trace_level = APPL_INITIAL_TRACE_LEVEL;
 
@@ -215,38 +213,21 @@ BOOLEAN bta_sys_sm_execute(BT_HDR *p_msg)
     BOOLEAN freebuf = TRUE;
     tBTA_SYS_ST_TBL      state_table;
     UINT8               action;
-    UINT8               evt_idx;
     int                 i;
-
-    if (p_msg == NULL) {
-        return freebuf;
-    }
-
-    evt_idx = p_msg->event & 0x00ff;
-    if (evt_idx >= BTA_SYS_NUM_ACTIONS) {
-        APPL_TRACE_ERROR("bta_sys_sm_execute: event 0x%x out of range (evt_idx=%u)", p_msg->event, evt_idx);
-        return freebuf;
-    }
-    if (bta_sys_cb.state >= BTA_SYS_NUM_STATES) {
-        APPL_TRACE_ERROR("bta_sys_sm_execute: invalid state %u", bta_sys_cb.state);
-        return freebuf;
-    }
 
     APPL_TRACE_EVENT("bta_sys_sm_execute state:%d, event:0x%x\n",  bta_sys_cb.state, p_msg->event);
 
     /* look up the state table for the current state */
     state_table = bta_sys_st_tbl[bta_sys_cb.state];
     /* update state */
-    bta_sys_cb.state = state_table[evt_idx][BTA_SYS_NEXT_STATE];
+    bta_sys_cb.state = state_table[p_msg->event & 0x00ff][BTA_SYS_NEXT_STATE];
 
     /* execute action functions */
     for (i = 0; i < BTA_SYS_ACTIONS; i++) {
-        action = state_table[evt_idx][i];
-        if (action == BTA_SYS_IGNORE) {
-            break;
-        }
-        if (action < BTA_SYS_NUM_ACTIONS) {
+        if ((action = state_table[p_msg->event & 0x00ff][i]) != BTA_SYS_IGNORE) {
             (*bta_sys_action[action])( (tBTA_SYS_HW_MSG *) p_msg);
+        } else {
+            break;
         }
     }
     return freebuf;
@@ -493,46 +474,6 @@ void bta_sys_hw_evt_stack_enabled(tBTA_SYS_HW_MSG *p_sys_hw_msg)
 
 /*******************************************************************************
 **
-** Function         bta_sys_free_nested
-**
-** Description      Release the buffers a message owns beyond its BT_HDR, for
-**                  the messages no handler will ever see: the subsystem is
-**                  unregistered, or the post to the BTA task failed. The outer
-**                  BT_HDR is freed by the caller.
-**
-**                  The layout belongs to the subsystem, so it declares the
-**                  release in its tBTA_SYS_REG and the system manager only
-**                  dispatches on the subsystem id in the event. A subsystem
-**                  that starts carrying a pointer in one of its events adds a
-**                  free_nested to its registration.
-**
-**                  With CONFIG_BT_BLE_DYNAMIC_ENV_MEMORY the registration
-**                  table lives in bta_sys_cb_ptr, and bta_sys_free() releases
-**                  it once the BTU thread is gone. A post that fails after
-**                  that must not dereference the freed block; the outer
-**                  BT_HDR is still released by the caller.
-**
-** Returns          void
-**
-*******************************************************************************/
-static void bta_sys_free_nested(BT_HDR *p_msg)
-{
-    UINT8 id = (UINT8)(p_msg->event >> 8);
-
-#if BTA_DYNAMIC_MEMORY == TRUE
-    /* Stack shutdown has already freed the system control block. */
-    if (bta_sys_cb_ptr == NULL) {
-        return;
-    }
-#endif
-
-    if ((id < BTA_ID_MAX) && (bta_sys_cb.free_nested[id] != NULL)) {
-        (*bta_sys_cb.free_nested[id])(p_msg);
-    }
-}
-
-/*******************************************************************************
-**
 ** Function         bta_sys_event
 **
 ** Description      BTA event handler; called from task event handler.
@@ -554,12 +495,10 @@ void bta_sys_event(void * param)
     id = (UINT8) (p_msg->event >> 8);
 
     /* verify id and call subsystem event handler */
-    if ((id < BTA_ID_MAX) && bta_sys_cb.is_reg[id] && (bta_sys_cb.reg[id] != NULL)) {
+    if ((id < BTA_ID_MAX) && (bta_sys_cb.reg[id] != NULL)) {
         freebuf = (*bta_sys_cb.reg[id]->evt_hdlr)(p_msg);
     } else {
         APPL_TRACE_WARNING("BTA got unregistered event id %d\n", id);
-        /* The handler is gone and will not free the nested buffers. */
-        bta_sys_free_nested(p_msg);
     }
 
     if (freebuf) {
@@ -582,10 +521,6 @@ void bta_sys_register(UINT8 id, const tBTA_SYS_REG *p_reg)
 {
     bta_sys_cb.reg[id] = (tBTA_SYS_REG *) p_reg;
     bta_sys_cb.is_reg[id] = TRUE;
-    /* Registration carries the release hook, but deregistration deliberately
-     * leaves it in place: a message can reach the BTA task after the subsystem
-     * deregistered, and that is the case it has to be freed for. */
-    bta_sys_cb.free_nested[id] = p_reg->free_nested;
 }
 
 /*******************************************************************************
@@ -602,14 +537,13 @@ void bta_sys_register(UINT8 id, const tBTA_SYS_REG *p_reg)
 void bta_sys_deregister(UINT8 id)
 {
     bta_sys_cb.is_reg[id] = FALSE;
-    bta_sys_cb.reg[id] = NULL;
 }
 
 /*******************************************************************************
 **
 ** Function         bta_sys_is_register
 **
-** Description      Called by other BTA subsystems to get registration
+** Description      Called by other BTA subsystems to get registeration
 **                  status.
 **
 **
@@ -626,12 +560,9 @@ BOOLEAN bta_sys_is_register(UINT8 id)
 ** Function         bta_sys_sendmsg
 **
 ** Description      Send a message to BTA.  This function is designed to
-**                  optimize sending messages to BTA.  It is called by BTA
+**                  optimize sending of messages to BTA.  It is called by BTA
 **                  API functions and call-in functions.
 **
-**                  Ownership of p_msg passes to BTA either way: a post this
-**                  function has to refuse is released here, and otherwise
-**                  bta_sys_event() does once the handler is done.
 **
 ** Returns          void
 **
@@ -643,20 +574,8 @@ void bta_sys_sendmsg(void *p_msg)
     // message queue. This causes |btu_bta_msg_queue| to get cleaned up before
     // it gets used here; hence we check for NULL before using it.
     if (btu_task_post(SIG_BTU_BTA_MSG, p_msg, OSI_THREAD_MAX_TIMEOUT) == false) {
-        /* The handler will not run, so it cannot free the buffers the event
-         * carries. The subsystem's free_nested does that while the control
-         * block is still allocated; after dynamic shutdown it is a no-op. */
-        if (p_msg != NULL) {
-            bta_sys_free_nested((BT_HDR *)p_msg);
-            osi_free(p_msg);
-        }
+        osi_free(p_msg);
     }
-}
-
-BOOLEAN bta_sys_sendmsg_status(void *p_msg)
-{
-    /* Caller frees p_msg on failure so it can roll back work done before the post. */
-    return btu_task_post(SIG_BTU_BTA_MSG, p_msg, OSI_THREAD_MAX_TIMEOUT) ? TRUE : FALSE;
 }
 
 /*******************************************************************************
@@ -672,49 +591,32 @@ BOOLEAN bta_sys_sendmsg_status(void *p_msg)
 void bta_alarm_cb(void *data)
 {
     assert(data != NULL);
+    TIMER_LIST_ENT *p_tle = (TIMER_LIST_ENT *)data;
 
-    btu_bta_alarm_process(data);
+    btu_task_post(SIG_BTU_BTA_ALARM, p_tle, OSI_THREAD_MAX_TIMEOUT);
 }
 
 void bta_sys_start_timer(TIMER_LIST_ENT *p_tle, UINT16 type, INT32 timeout_ms)
 {
-    osi_alarm_t *alarm = NULL;
-
     assert(p_tle != NULL);
 
     // Get the alarm for this p_tle.
     osi_mutex_lock(&bta_alarm_lock, OSI_MUTEX_MAX_TIMEOUT);
     if (!hash_map_has_key(bta_alarm_hash_map, p_tle)) {
-        alarm = osi_alarm_new("bta_sys", bta_alarm_cb, p_tle, btu_get_current_thread());
-        if (alarm == NULL) {
-            APPL_TRACE_ERROR("%s unable to create new alarm.", __func__);
-            osi_mutex_unlock(&bta_alarm_lock);
-            return;
-        }
-        if (!hash_map_set(bta_alarm_hash_map, p_tle, alarm)) {
-            APPL_TRACE_ERROR("%s unable to set alarm in map.", __func__);
-            osi_alarm_free(alarm);
-            osi_mutex_unlock(&bta_alarm_lock);
-            return;
-        }
+        hash_map_set(bta_alarm_hash_map, p_tle, osi_alarm_new("bta_sys", bta_alarm_cb, p_tle, 0));
     }
+    osi_mutex_unlock(&bta_alarm_lock);
 
-    alarm = hash_map_get(bta_alarm_hash_map, p_tle);
+    osi_alarm_t *alarm = hash_map_get(bta_alarm_hash_map, p_tle);
     if (alarm == NULL) {
         APPL_TRACE_ERROR("%s unable to create alarm.", __func__);
-        osi_mutex_unlock(&bta_alarm_lock);
         return;
     }
 
-    /* Drop a queued tick and a post-failure retry before publishing the new event. */
-    osi_alarm_cancel(alarm);
-
     p_tle->event = type;
     p_tle->ticks = timeout_ms;
-    if (osi_alarm_set(alarm, (period_ms_t)timeout_ms) != OSI_ALARM_ERR_PASS) {
-        APPL_TRACE_ERROR("%s unable to arm alarm.", __func__);
-    }
-    osi_mutex_unlock(&bta_alarm_lock);
+    //osi_alarm_set(alarm, (period_ms_t)timeout_ms, bta_alarm_cb, p_tle);
+    osi_alarm_set(alarm, (period_ms_t)timeout_ms);
 }
 
 bool hash_iter_ro_cb(hash_map_entry_t *hash_map_entry, void *context)
@@ -749,12 +651,12 @@ BOOLEAN bta_sys_timer_is_active(TIMER_LIST_ENT *p_tle)
 {
     assert(p_tle != NULL);
 
-    osi_mutex_lock(&bta_alarm_lock, OSI_MUTEX_MAX_TIMEOUT);
     osi_alarm_t *alarm = hash_map_get(bta_alarm_hash_map, p_tle);
-    BOOLEAN active = (alarm != NULL && osi_alarm_is_active(alarm));
-    osi_mutex_unlock(&bta_alarm_lock);
+    if (alarm != NULL && osi_alarm_is_active(alarm)) {
+        return TRUE;
+    }
 
-    return active;
+    return FALSE;
 }
 
 /*******************************************************************************
@@ -770,15 +672,12 @@ void bta_sys_stop_timer(TIMER_LIST_ENT *p_tle)
 {
     assert(p_tle != NULL);
 
-    osi_mutex_lock(&bta_alarm_lock, OSI_MUTEX_MAX_TIMEOUT);
     osi_alarm_t *alarm = hash_map_get(bta_alarm_hash_map, p_tle);
     if (alarm == NULL) {
         APPL_TRACE_DEBUG("%s expected alarm was not in bta alarm hash map.", __func__);
-        osi_mutex_unlock(&bta_alarm_lock);
         return;
     }
     osi_alarm_cancel(alarm);
-    osi_mutex_unlock(&bta_alarm_lock);
 }
 
 /*******************************************************************************
@@ -794,16 +693,13 @@ void bta_sys_free_timer(TIMER_LIST_ENT *p_tle)
 {
     assert(p_tle != NULL);
 
-    osi_mutex_lock(&bta_alarm_lock, OSI_MUTEX_MAX_TIMEOUT);
     osi_alarm_t *alarm = hash_map_get(bta_alarm_hash_map, p_tle);
     if (alarm == NULL) {
         APPL_TRACE_DEBUG("%s expected alarm was not in bta alarm hash map.", __func__);
-        osi_mutex_unlock(&bta_alarm_lock);
         return;
     }
     osi_alarm_cancel(alarm);
     hash_map_erase(bta_alarm_hash_map, p_tle);
-    osi_mutex_unlock(&bta_alarm_lock);
 }
 
 /*******************************************************************************
@@ -828,7 +724,7 @@ void bta_sys_disable(tBTA_SYS_HW_MODULE module)
         bta_id_max = BTA_ID_BLUETOOTH_MAX;
         break;
     default:
-        APPL_TRACE_WARNING("bta_sys_disable: unknown module");
+        APPL_TRACE_WARNING("bta_sys_disable: unkown module");
         return;
     }
 
@@ -854,7 +750,7 @@ void bta_sys_set_trace_level(UINT8 level)
 {
     appl_trace_level = level;
 }
-#if (CLASSIC_BT_INCLUDED == TRUE)
+
 /*******************************************************************************
 **
 ** Function         bta_sys_get_sys_features
@@ -868,4 +764,3 @@ UINT16 bta_sys_get_sys_features (void)
 {
     return bta_sys_cb.sys_features;
 }
-#endif // #if (CLASSIC_BT_INCLUDED == TRUE)

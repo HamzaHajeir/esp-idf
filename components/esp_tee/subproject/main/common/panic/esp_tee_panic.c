@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2024-2025 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -18,7 +18,6 @@
 #include "hal/cache_ll.h"
 #include "hal/cache_hal.h"
 #include "hal/apm_hal.h"
-#include "soc/soc_caps.h"
 
 #if SOC_INT_PLIC_SUPPORTED
 #include "soc/plic_reg.h"
@@ -28,7 +27,6 @@
 
 #include "esp_tee.h"
 #include "esp_tee_apm_intr.h"
-#include "esp_tee_rom_guard.h"
 #include "esp_tee_rv_utils.h"
 
 #include "panic_helper.h"
@@ -40,9 +38,6 @@ static void tee_panic_end(void)
 {
     // Disable interrupts
     rv_utils_tee_intr_global_disable();
-
-    // Restore the TEE-owned ROM dispatch pointers before any ROM call below
-    esp_tee_rom_guard_install();
 
     // Disable the cache
     cache_hal_disable(CACHE_LL_LEVEL_EXT_MEM, CACHE_TYPE_ALL);
@@ -56,7 +51,13 @@ static void tee_panic_end(void)
     REG_WRITE(CLIC_INT_THRESH_REG, 0x00);
 #endif
 
-    esp_tee_system_reset();
+    // Make sure all the panic handler output is sent from UART FIFO
+    if (CONFIG_ESP_CONSOLE_UART_NUM >= 0) {
+        esp_rom_output_tx_wait_idle(CONFIG_ESP_CONSOLE_UART_NUM);
+    }
+
+    // Generate system reset
+    esp_rom_software_reset_system();
 }
 
 void __assert_func(const char *file, int line, const char *func, const char *expr)

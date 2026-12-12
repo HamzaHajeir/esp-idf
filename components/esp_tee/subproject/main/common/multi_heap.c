@@ -1,17 +1,15 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2024-2025 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
 #include <assert.h>
 #include <stdio.h>
 #include <stdbool.h>
-#include <string.h>
-#include "rom_patch_tlsf.h"
+#include "esp_rom_tlsf.h"
 #include "esp_rom_sys.h"
 #include "tlsf_block_functions.h"
 #include "multi_heap.h"
-#include "esp_tee.h"
 
 /* Handle to a registered TEE heap */
 static multi_heap_handle_t tee_heap;
@@ -21,10 +19,7 @@ inline static void multi_heap_assert(bool condition, const char *format, int lin
     /* Can't use libc assert() here as it calls printf() which can cause another malloc() for a newlib lock.
        Also, it's useful to be able to print the memory address where corruption was detected.
     */
-    if (!condition) {
-        esp_rom_printf(format, line, address);
-        abort();
-    }
+    (void) condition;
 }
 
 #define MULTI_HEAP_ASSERT(CONDITION, ADDRESS) \
@@ -58,9 +53,6 @@ esp_err_t esp_tee_heap_init(void *start_ptr, size_t size)
     if (too_small) {
         return ESP_ERR_INVALID_SIZE;
     }
-
-    /* Zeroize the entire region before registering it as the TEE heap*/
-    memset(start_ptr, 0, size);
 
 #if CONFIG_IDF_TARGET_ESP32C6 || CONFIG_IDF_TARGET_ESP32H2
     void *heap = tlsf_create_with_pool(start_ptr + sizeof(heap_t), usable_size);
@@ -106,10 +98,7 @@ void *esp_tee_heap_malloc(size_t size)
 
 void *esp_tee_heap_calloc(size_t n, size_t size)
 {
-    size_t reg_size;
-    if (__builtin_mul_overflow(n, size, &reg_size)) {
-        return NULL;
-    }
+    size_t reg_size = n * size;
     void *ptr = esp_tee_heap_malloc(reg_size);
     if (ptr != NULL) {
         memset(ptr, 0x00, reg_size);
@@ -150,7 +139,6 @@ void esp_tee_heap_free(void *p)
 
     tee_heap->free_bytes += tlsf_block_size(p);
     tee_heap->free_bytes += tlsf_alloc_overhead();
-
     tlsf_free(tee_heap->heap_data, p);
 }
 
@@ -164,6 +152,7 @@ void *calloc(size_t n, size_t size)
     return esp_tee_heap_calloc(n, size);
 }
 
+#if CONFIG_LIBC_PICOLIBC
 void *realloc(void* ptr, size_t size)
 {
     if (tee_heap == NULL) {
@@ -171,12 +160,11 @@ void *realloc(void* ptr, size_t size)
     }
 
     if (ptr == NULL) {
-        return esp_tee_heap_malloc(size);
+        return esp_tee_heap_malloc(heap, size);
     }
 
     size_t previous_block_size = tlsf_block_size(ptr);
     void *result = tlsf_realloc(tee_heap->heap_data, ptr, size);
-
     if (result) {
         /* No need to subtract the tlsf_alloc_overhead() as it has already
          * been subtracted when allocating the block at first with malloc */
@@ -189,6 +177,7 @@ void *realloc(void* ptr, size_t size)
 
     return result;
 }
+#endif
 
 void free(void *ptr)
 {
@@ -222,7 +211,7 @@ void esp_tee_heap_dump_info(void)
 
 /* Definitions for functions from the heap component, used in files shared with ESP-IDF */
 
-void *heap_caps_malloc(size_t size, uint32_t caps)
+void *heap_caps_malloc(size_t alignment, size_t size, uint32_t caps)
 {
     (void) caps;
     return esp_tee_heap_malloc(size);
@@ -237,21 +226,13 @@ void *heap_caps_aligned_alloc(size_t alignment, size_t size, uint32_t caps)
 void *heap_caps_aligned_calloc(size_t alignment, size_t n, size_t size, uint32_t caps)
 {
     (void) caps;
-    size_t reg_size;
-    if (__builtin_mul_overflow(n, size, &reg_size)) {
-        return NULL;
-    }
+    uint32_t reg_size = n * size;
 
     void *ptr = esp_tee_heap_aligned_alloc(reg_size, alignment);
     if (ptr != NULL) {
         memset(ptr, 0x00, reg_size);
     }
     return ptr;
-}
-
-void heap_caps_free(void *ptr)
-{
-    esp_tee_heap_free(ptr);
 }
 
 /* No-op function, used to force linking this file,

@@ -83,7 +83,6 @@ enum {
     AVCT_LCB_BIND_CONN,
     AVCT_LCB_BIND_FAIL,
     AVCT_LCB_UNBIND_DISC,
-    AVCT_LCB_CANCEL_OPEN,
     AVCT_LCB_CHK_DISC,
     AVCT_LCB_DISCARD_MSG,
     AVCT_LCB_DEALLOC,
@@ -110,7 +109,6 @@ const tAVCT_LCB_ACTION avct_lcb_action[] = {
     avct_lcb_bind_conn,
     avct_lcb_bind_fail,
     avct_lcb_unbind_disc,
-    avct_lcb_cancel_open,
     avct_lcb_chk_disc,
     avct_lcb_discard_msg,
     avct_lcb_dealloc,
@@ -139,7 +137,7 @@ const UINT8 avct_lcb_st_idle[][AVCT_LCB_NUM_COLS] = {
 const UINT8 avct_lcb_st_opening[][AVCT_LCB_NUM_COLS] = {
     /* Event                Action 1                    Action 2                    Next state */
     /* UL_BIND_EVT */       {AVCT_LCB_IGNORE,           AVCT_LCB_IGNORE,            AVCT_LCB_OPENING_ST},
-    /* UL_UNBIND_EVT */     {AVCT_LCB_CANCEL_OPEN,      AVCT_LCB_IGNORE,            AVCT_LCB_OPENING_ST},
+    /* UL_UNBIND_EVT */     {AVCT_LCB_UNBIND_DISC,      AVCT_LCB_IGNORE,            AVCT_LCB_OPENING_ST},
     /* UL_MSG_EVT */        {AVCT_LCB_DISCARD_MSG,      AVCT_LCB_IGNORE,            AVCT_LCB_OPENING_ST},
     /* INT_CLOSE_EVT */     {AVCT_LCB_CHNL_DISC,        AVCT_LCB_IGNORE,            AVCT_LCB_CLOSING_ST},
     /* LL_OPEN_EVT */       {AVCT_LCB_OPEN_IND,         AVCT_LCB_IGNORE,            AVCT_LCB_OPEN_ST},
@@ -312,16 +310,10 @@ tAVCT_LCB *avct_lcb_alloc(BD_ADDR bd_addr)
 
     for (i = 0; i < AVCT_NUM_LINKS; i++, p_lcb++) {
         if (!p_lcb->allocated) {
-            memset(p_lcb, 0, sizeof(tAVCT_LCB));
             p_lcb->allocated = (UINT8)(i + 1);
             memcpy(p_lcb->peer_addr, bd_addr, BD_ADDR_LEN);
             AVCT_TRACE_DEBUG("avct_lcb_alloc %d", p_lcb->allocated);
             p_lcb->tx_q = fixed_queue_new(QUEUE_SIZE_MAX);
-            if (p_lcb->tx_q == NULL) {
-                AVCT_TRACE_ERROR("avct_lcb_alloc: failed to create tx_q");
-                memset(p_lcb, 0, sizeof(tAVCT_LCB));
-                p_lcb = NULL;
-            }
             break;
         }
     }
@@ -366,7 +358,7 @@ void avct_lcb_dealloc(tAVCT_LCB *p_lcb, tAVCT_LCB_EVT *p_data)
 
     AVCT_TRACE_DEBUG("%s Freeing LCB", __func__);
     osi_free(p_lcb->p_rx_msg);
-    fixed_queue_free(p_lcb->tx_q, osi_free_func);
+    fixed_queue_free(p_lcb->tx_q, NULL);
     memset(p_lcb, 0, sizeof(tAVCT_LCB));
 }
 

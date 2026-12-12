@@ -6,7 +6,7 @@ This demo demonstrates the Wi-Fi and Bluetooth (BLE/BR/EDR) coexistence feature 
 * The Bluetooth function is demonstrated by the fast provisioning function. Details can be seen in `fast_prov_server`.
 
 
-> Note: In this demo, you call wifi API and bluetooth API to achieve the functions you want. such as `esp_wifi_sta_get_ap_info` API and `esp_ble_mesh_provisioner_add_unprov_dev` API.
+> Note: In this demo, you call wifi API and bluetooth API to achieve the functions you want. such as `wifi_get_local_ip` API and `esp_ble_mesh_provisioner_add_unprov_dev` API.
 
 # What You Need
 
@@ -242,8 +242,9 @@ This demo calls the `wifi_console_init` function:
 
     esp_console_repl_t *repl = NULL;
     esp_console_repl_config_t repl_config = ESP_CONSOLE_REPL_CONFIG_DEFAULT();
+    esp_console_dev_uart_config_t uart_config = ESP_CONSOLE_DEV_UART_CONFIG_DEFAULT();
     // init console REPL environment
-    ESP_ERROR_CHECK(esp_console_new_repl_stdio(&repl_config, &repl));
+    ESP_ERROR_CHECK(esp_console_new_repl_uart(&uart_config, &repl_config, &repl));
 
     register_wifi();
 
@@ -258,7 +259,7 @@ This demo calls the `wifi_console_init` function:
 	* the Wi-Fi operating mode to `WIFI_MODE_STA`, which allows the board to work in Station mode.
 
 
-2. Create a console REPL on the configured stdio backend by calling the `esp_console_new_repl_stdio` function.
+2. Create a UART based console REPL by calling the `esp_console_new_repl_uart` function.
 3. Register the commands by calling the `register_wifi` function.
 	* An example of registering a `restart` command with a `restart()` function to handle this command can be seen below. After the initialization, you can enter the `restart` command in your serial port tool to call the `restart()` function.
         ```c

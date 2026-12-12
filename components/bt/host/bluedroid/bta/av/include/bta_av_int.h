@@ -133,7 +133,6 @@ enum {
 
 /* events for AV stream control block state machine */
 #define BTA_AV_FIRST_SSM_EVT    BTA_AV_API_OPEN_EVT
-#define BTA_AV_LAST_SSM_EVT     BTA_AV_ACP_CONNECT_EVT
 
 /* events that do not go through state machine */
 #define BTA_AV_FIRST_NSM_EVT    BTA_AV_API_ENABLE_EVT
@@ -145,14 +144,14 @@ enum {
 
 #define BTA_AV_LAST_EVT             BTA_AV_API_SET_DELAY_VALUE_EVT
 
-/* maximum number of SEPS in stream discovery results (keep in sync with AVDT) */
-#define BTA_AV_NUM_SEPS         AVDT_DIS_RES_MAX_NUM_SEPS
+/* maximum number of SEPS in stream discovery results */
+#define BTA_AV_NUM_SEPS         32
 
 /* initialization value for AVRC handle */
 #define BTA_AV_RC_HANDLE_NONE   0xFF
 
-/* size of database for service discovery. */
-#define BTA_AV_DISC_BUF_SIZE        2048
+/* size of database for service discovery */
+#define BTA_AV_DISC_BUF_SIZE        1000
 
 /* offset of media type in codec info byte array */
 #define BTA_AV_MEDIA_TYPE_IDX       1
@@ -204,9 +203,7 @@ typedef struct {
     UINT8               tsep;
     tBTA_AV_CODEC       codec_type;
     UINT8               codec_info[AVDT_CODEC_SIZE];
-    /* one media callback per stream, so the upper layer can tell which
-     * connection a media packet arrived on */
-    tBTA_AV_DATA_CBACK *p_data_cback[BTA_AV_NUM_STRS];
+    tBTA_AV_DATA_CBACK *p_data_cback;
 } tBTA_AV_API_REG_SEP;
 
 enum {
@@ -363,15 +360,7 @@ typedef struct {
     tBTA_AV_CODEC       codec_type;        /* codec type */
     UINT8               tsep;              /* SEP type of local SEP */
     tBTA_AV_DATA_CBACK  *p_app_data_cback; /* Application callback for media packets */
-#if (BTA_AV_CODEC_VENDOR_INCLUDED == TRUE)
-    UINT8               vendor_ids[A2D_VENDOR_IDS_LEN];   /* vendor ID and codec ID (NON-A2DP codec) */
-#endif
 } tBTA_AV_SEP;
-
-/* TRUE when the local stream endpoint of this SCB acts as an A2DP source. The
- * multi-stream auto-start logic mirrors one local source onto several peer sinks
- * and must not run when the local role is sink. */
-#define BTA_AV_LOCAL_IS_SRC(p_scb)  ((p_scb)->seps[(p_scb)->sep_idx].tsep == AVDT_TSEP_SRC)
 
 /* data type for BTA_AV_API_SET_DELAY_VALUE_EVT */
 typedef struct {
@@ -564,7 +553,6 @@ typedef struct {
     BOOLEAN             no_rtp_hdr;     /* TRUE if add no RTP header*/
     UINT8               disc_rsn;       /* disconnection reason */
     UINT16              uuid_int;       /*intended UUID of Initiator to connect to */
-    BOOLEAN             force_incoming; /* TRUE if stream SSM state is force-switched to INCOMING due to CONFIG_IND while in INIT, else FALSE */
 } tBTA_AV_SCB;
 
 #define BTA_AV_RC_ROLE_MASK     0x10
@@ -599,10 +587,7 @@ typedef struct {
     UINT16              cover_art_max_rx;       /* max packet length we can receive */
 #endif
 } tBTA_AV_RCB;
-/* One RCB per AVCTP CCB. AVRC_Open returns a CCB index, and bta_av_rc_create
- * rejects any handle >= BTA_AV_NUM_RCB, so this must not be smaller than
- * AVCT_NUM_CONN. */
-#define BTA_AV_NUM_RCB      AVCT_NUM_CONN
+#define BTA_AV_NUM_RCB      (BTA_AV_NUM_STRS  + 2)
 
 enum {
     BTA_AV_LCB_FREE,
@@ -640,7 +625,6 @@ typedef struct {
     tBTA_AVRC_CO_FUNCTS *p_rc_cos;      /* AVRCP call-out functions */
     BOOLEAN             disabling;      /* TRUE if api disabled called */
     UINT8               disc;           /* (hdi+1) or (rc_handle|BTA_AV_CHNL_MSK) if p_disc_db is in use */
-    UINT8               pending_disc;   /* queued RC SDP while disc is busy */
     UINT8               state;          /* state machine state */
     UINT8               conn_rc;        /* handle mask of connected RCP channels */
     UINT8               conn_audio;     /* handle mask of connected audio channels */
@@ -693,7 +677,7 @@ extern tBTA_AV_CB *bta_av_cb_ptr;
 #endif
 
 /* config struct */
-extern const tBTA_AV_CFG *p_bta_av_cfg;
+extern tBTA_AV_CFG *p_bta_av_cfg;
 
 extern const tBTA_AV_SACT bta_av_a2d_action[];
 extern const tBTA_AV_SACT bta_av_vdp_action[];
@@ -704,8 +688,6 @@ extern void bta_av_stream_data_cback(UINT8 handle, BT_HDR *p_pkt, UINT32 time_st
 **  Function prototypes
 *****************************************************************************/
 /* utility functions */
-extern void bta_av_safe_cback(tBTA_AV_EVT event, tBTA_AV *p_data);
-extern BOOLEAN bta_av_cback_registered(void);
 extern tBTA_AV_SCB *bta_av_hndl_to_scb(UINT16 handle);
 extern BOOLEAN bta_av_chk_start(tBTA_AV_SCB *p_scb);
 extern void bta_av_restore_switch (void);
@@ -731,7 +713,6 @@ extern void bta_av_dup_audio_buf(tBTA_AV_SCB *p_scb, BT_HDR *p_buf);
 extern void bta_av_sm_execute(tBTA_AV_CB *p_cb, UINT16 event, tBTA_AV_DATA *p_data);
 extern void bta_av_ssm_execute(tBTA_AV_SCB *p_scb, UINT16 event, tBTA_AV_DATA *p_data);
 extern BOOLEAN bta_av_hdl_event(BT_HDR *p_msg);
-extern void bta_av_free_nested(BT_HDR *p_msg);
 extern BOOLEAN bta_av_switch_if_needed(tBTA_AV_SCB *p_scb);
 extern BOOLEAN bta_av_link_role_ok(tBTA_AV_SCB *p_scb, UINT8 bits);
 extern BOOLEAN bta_av_is_rcfg_sst(tBTA_AV_SCB *p_scb);
@@ -823,7 +804,6 @@ extern void bta_av_reg_vdp (tAVDT_CS *p_cs, char *p_service_name, void *p_data);
 extern void bta_av_ca_api_open(tBTA_AV_RCB *p_rcb, tBTA_AV_DATA *p_data);
 extern void bta_av_ca_api_close(tBTA_AV_RCB *p_rcb, tBTA_AV_DATA *p_data);
 extern void bta_av_ca_api_get(tBTA_AV_RCB *p_rcb, tBTA_AV_DATA *p_data);
-extern void bta_av_ca_report_unstarted_get(tBTA_AV_RCB *p_rcb);
 extern void bta_av_ca_response(tBTA_AV_RCB *p_rcb, tBTA_AV_DATA *p_data);
 extern void bta_av_ca_response_final(tBTA_AV_RCB *p_rcb, tBTA_AV_DATA *p_data);
 extern void bta_av_ca_goep_connect(tBTA_AV_RCB *p_rcb, tBTA_AV_DATA *p_data);

@@ -1,7 +1,7 @@
 /*
  * SPDX-FileCopyrightText: 2017 Nordic Semiconductor ASA
  * SPDX-FileCopyrightText: 2015-2017 Intel Corporation
- * SPDX-FileContributor: 2018-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileContributor: 2018-2025 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -15,7 +15,6 @@
 #include "mesh/utils.h"
 #include "mesh/uuid.h"
 #include "mesh/buf.h"
-#include "mesh/crypto.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -107,7 +106,9 @@ extern "C" {
 #define BLE_MESH_ADV_SCAN_RSP               0x04
 #else
 /* Bluetooth Core Spec 6.0, Vol 4, Part E, 7.7.65.13 */
+#if CONFIG_BLE_MESH_EXT_ADV
 #define BLE_MESH_EXT_ADV_NONCONN_IND       (0)
+#endif
 #define BLE_MESH_ADV_IND                   (0x13)
 #define BLE_MESH_ADV_DIRECT_IND            (0x15)
 #define BLE_MESH_ADV_SCAN_IND              (0x12)
@@ -845,12 +846,6 @@ int bt_le_scan_start(const struct bt_mesh_scan_param *param, bt_mesh_scan_cb_t c
 
 int bt_le_scan_stop(void);
 
-#if CONFIG_BLE_MESH_USE_BLE_50 && CONFIG_BT_BLUEDROID_ENABLED
-typedef void (*bt_mesh_ble_5_gap_event_cb_t)(uint32_t event, void *param);
-
-int bt_mesh_ble_5_gap_event_cb_register(bt_mesh_ble_5_gap_event_cb_t cb);
-#endif /* CONFIG_BLE_MESH_USE_BLE_50 && CONFIG_BT_BLUEDROID_ENABLED */
-
 typedef enum {
     BLE_MESH_WHITELIST_REMOVE,
     BLE_MESH_WHITELIST_ADD,
@@ -936,6 +931,20 @@ void bt_mesh_gatt_init(void);
 void bt_mesh_gatt_deinit(void);
 
 void bt_mesh_adapt_init(void);
+
+void bt_mesh_set_private_key(const uint8_t pri_key[32]);
+
+const uint8_t *bt_mesh_pub_key_get(void);
+
+bool bt_mesh_check_public_key(const uint8_t key[64]);
+
+int bt_mesh_dh_key_gen(const uint8_t remote_pub_key[64], uint8_t dhkey[32]);
+
+int bt_mesh_encrypt_le(const uint8_t key[16], const uint8_t plaintext[16],
+                       uint8_t enc_data[16]);
+
+int bt_mesh_encrypt_be(const uint8_t key[16], const uint8_t plaintext[16],
+                       uint8_t enc_data[16]);
 
 enum {
     BLE_MESH_EXCEP_LIST_SUB_CODE_ADD = 0,

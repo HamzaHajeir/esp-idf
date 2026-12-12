@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2015-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2015-2025 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -15,13 +15,9 @@
 #include "esp_heap_task_info_internal.h"
 #include "heap_memory_layout.h"
 
-#include "esp_private/esp_sys_event_app_init.h"
 #include "esp_private/startup_internal.h"
 
 static const char *TAG = "heap_init";
-
-/* Flag indicating if the system is in startup */
-static bool s_in_startup = true;
 
 /* Linked-list of registered heaps */
 struct registered_heap_ll registered_heaps;
@@ -92,27 +88,6 @@ void heap_caps_enable_nonos_stack_heaps(void)
             }
         }
     }
-}
-
-ESP_PRE_APP_MAIN_HANDLER_REGISTER(enable_nonos_stack_heaps, 100)
-{
-    (void)user_arg;
-    (void)ctx;
-    heap_caps_enable_nonos_stack_heaps();
-    return ESP_OK;
-}
-
-ESP_PRE_APP_MAIN_HANDLER_REGISTER(finish_heap_init, 900)
-{
-    (void)user_arg;
-    (void)ctx;
-
-    /* Make sure we switch this variable after all pre app main handlers have run.
-     * if one of them calls e.g., heap_caps_add_region_with_caps. the size should still
-     be counted in the minimum free heap size since it was created before app_main is reached */
-    s_in_startup = false;
-
-    return ESP_OK;
 }
 
 /* Initialize the heap allocator to use all of the memory not
@@ -338,15 +313,6 @@ esp_err_t heap_caps_add_region_with_caps(const uint32_t caps[], intptr_t start, 
         goto done;
     }
     multi_heap_set_lock(p_new->heap, &p_new->heap_mux);
-
-    if (!s_in_startup) {
-        /* Set minimum_free_bytes to 0 so the newly added heap does not
-         * artificially inflate minimum free size. Only perform this operation
-         * for heaps created after startup. The heaps created by IDF component
-         * before app_main is reached should be taken into account in the calculation
-         * of the minimum free size. */
-        multi_heap_restore_minimum_free_bytes(p_new->heap, 0);
-    }
 
     /* (This insertion is atomic to registered_heaps, so
        we don't need to worry about thread safety for readers,

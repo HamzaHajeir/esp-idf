@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2023-2026 Espressif Systems (Shanghai) CO LTD
+# SPDX-FileCopyrightText: 2023-2025 Espressif Systems (Shanghai) CO LTD
 # SPDX-License-Identifier: Apache-2.0
 import os
 import typing as t
@@ -9,15 +9,21 @@ import pytest
 import yaml
 from _pytest.config import Config
 from _pytest.python import Function
+from _pytest.runner import CallInfo
 from dynamic_pipelines.constants import KNOWN_GENERATE_TEST_CHILD_PIPELINE_WARNINGS_FILEPATH
 from idf_ci import IdfPytestPlugin
 from idf_ci import PytestCase
 from idf_ci.idf_pytest.plugin import IDF_CI_PYTEST_DEBUG_INFO_KEY
 from idf_ci_utils import to_list
+from pytest_embedded import Dut
 from pytest_embedded.utils import find_by_suffix
+from pytest_ignore_test_results.ignore_results import ChildCase
+from pytest_ignore_test_results.ignore_results import ChildCasesStashKey
 
-from .constants import REV_MARKERS
+from .constants import ECO_MARKERS
 from .utils import format_case_id
+from .utils import merge_junit_files
+from .utils import normalize_testcase_file_path
 
 IDF_LOCAL_PLUGIN_KEY = pytest.StashKey['IdfLocalPlugin']()
 
@@ -87,6 +93,12 @@ def skipped_targets(item: Function) -> set[str]:
 
 
 class IdfLocalPlugin:
+    UNITY_RESULT_MAPPINGS = {
+        'PASS': 'passed',
+        'FAIL': 'failed',
+        'IGNORE': 'skipped',
+    }
+
     def __init__(self) -> None:
         with open(KNOWN_GENERATE_TEST_CHILD_PIPELINE_WARNINGS_FILEPATH) as fr:
             known_warnings_dict = yaml.safe_load(fr) or dict()
@@ -169,11 +181,11 @@ class IdfLocalPlugin:
             if 'esp32c2' in case.targets and 'xtal_26mhz' not in case.all_markers:
                 item.add_marker('xtal_40mhz')
 
-            for rev_marker in REV_MARKERS:
-                if rev_marker in case.all_markers:
+            for eco_marker in ECO_MARKERS:
+                if eco_marker in case.all_markers:
                     break
             else:
-                item.add_marker('rev_default')
+                item.add_marker('eco_default')
 
             if 'host_test' in case.all_markers:
                 item.add_marker('skip_app_downloader')  # host_test jobs will build the apps itself
@@ -181,26 +193,71 @@ class IdfLocalPlugin:
     def pytest_custom_test_case_name(self, item: Function) -> str:
         return item.funcargs.get('test_case_name', item.nodeid)  # type: ignore
 
-    def pytest_custom_unity_case_name(self, item: Function, case_name: str) -> str:
-        return t.cast(
-            str,
-            format_case_id(
-                item.funcargs['target'],
-                item.funcargs['config'],
-                case_name,
-                is_qemu=item.get_closest_marker('qemu') is not None,
-            ),
-        )
+    def pytest_runtest_makereport(self, item: Function, call: CallInfo[None]) -> None:
+        if call.when == 'call':
+            target = item.funcargs['target']
+            config = item.funcargs['config']
+            is_qemu = item.get_closest_marker('qemu') is not None
+
+            dut: Dut | tuple[Dut] = item.funcargs['dut']  # type: ignore
+            if isinstance(dut, (list | tuple)):
+                res = []
+                for i, _dut in enumerate(dut):
+                    res.extend(
+                        [
+                            ChildCase(
+                                format_case_id(target, config, case.name, is_qemu=is_qemu),
+                                self.UNITY_RESULT_MAPPINGS[case.result],
+                            )
+                            for case in _dut.testsuite.testcases
+                        ]
+                    )
+                item.config.stash[ChildCasesStashKey] = {item.nodeid: res}
+            else:
+                item.config.stash[ChildCasesStashKey] = {
+                    item.nodeid: [
+                        ChildCase(
+                            format_case_id(target, config, case.name, is_qemu=is_qemu),
+                            self.UNITY_RESULT_MAPPINGS[case.result],
+                        )
+                        for case in dut.testsuite.testcases
+                    ]
+                }
 
     @pytest.hookimpl(trylast=True)
     def pytest_runtest_teardown(self, item: Function) -> None:
+        """
+        Modify the junit reports. Format the unity c test case names.
+        """
         tempdir: str | None = item.funcargs.get('test_case_tempdir')  # type: ignore
         if not tempdir:
             return
 
-        for junit in find_by_suffix('.xml', tempdir):
+        junits = find_by_suffix('.xml', tempdir)
+        if not junits:
+            return
+
+        if len(junits) > 1:
+            merge_junit_files(junits, os.path.join(tempdir, 'dut.xml'))
+            junits = [os.path.join(tempdir, 'dut.xml')]
+
+        # unity cases
+        is_qemu = item.get_closest_marker('qemu') is not None
+        target = item.funcargs['target']
+        config = item.funcargs['config']
+        app_path = item.funcargs.get('app_path')
+        for junit in junits:
             xml = ET.parse(junit)
-            for case in xml.findall('.//testcase'):
+            testcases = xml.findall('.//testcase')
+            for case in testcases:
+                # modify the junit files
+                # Use from case attrib if available, otherwise fallback to the previously defined
+                app_path = case.attrib.get('app_path') or app_path
+                new_case_name = format_case_id(target, config, case.attrib['name'], is_qemu=is_qemu)
+                case.attrib['name'] = new_case_name
+                if 'file' in case.attrib:
+                    # our unity test framework
+                    case.attrib['file'] = normalize_testcase_file_path(case.attrib['file'], app_path)
                 if ci_job_url := os.getenv('CI_JOB_URL'):
                     case.attrib['ci_job_url'] = ci_job_url
 

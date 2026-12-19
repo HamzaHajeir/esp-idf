@@ -1,3 +1,0 @@
-# ESP32 SDMMC does not support DMA into PSRAM and ESP32 SDIO runners
-# do not guarantee PSRAM hardware.
-CONFIG_SPIRAM=n

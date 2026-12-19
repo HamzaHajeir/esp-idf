@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2021-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2021-2025 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -44,11 +44,6 @@ esp_err_t esp_openthread_border_router_init(void);
 /**
  * @brief   Deinitializes the border router features of OpenThread.
  *
- * @note This function must be called while the OpenThread mainloop is still running
- *       and after Thread IPv6 has been brought down:
- *       `otThreadSetEnabled(instance, false)` then `otIp6SetEnabled(instance, false)`.
- *       Call `esp_openthread_stop()` only after this function returns.
- *
  * @return
  *      - ESP_OK on success
  *      - ESP_ERR_INVALID_STATE if not initialized
@@ -65,6 +60,29 @@ esp_err_t esp_openthread_border_router_deinit(void);
  *
  */
 esp_netif_t *esp_openthread_get_backbone_netif(void);
+
+/**
+ * @brief   Sets the meshcop(e) instance name.
+ *
+ * @note This function can only be called before `esp_openthread_border_router_init`.
+ *       If `instance_name` is NULL, then the service will use the hostname as instance name.
+ *
+ * @param[in]  instance_name   The instance name, can be `NULL`.
+ *
+ * @return
+ *      - ESP_OK on success
+ *      - ESP_FAIL if fail to initialize RCP
+ *
+ */
+esp_err_t esp_openthread_set_meshcop_instance_name(const char *instance_name);
+
+/**
+ * @brief   Gets the meshcop(e) instance name.
+ *
+ * @return      The instance name.
+ *
+ */
+const char* esp_openthread_get_meshcop_instance_name(void);
 
 #ifdef __cplusplus
 }

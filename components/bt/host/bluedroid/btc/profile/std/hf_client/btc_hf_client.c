@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2015-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2015-2025 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -14,6 +14,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdlib.h>
 #include "common/bt_defs.h"
 #include "device/bdaddr.h"
 #include "btc/btc_dm.h"
@@ -78,12 +79,7 @@ void bta_hf_client_bqb_esco_s4_ctrl(BOOLEAN enable)
 /************************************************************************************
 **  Static variables
 ************************************************************************************/
-const int btc_hf_client_version =
-#if UC_BT_HFP_LC3_ENABLE
-    HFP_HF_VERSION_1_9;
-#else
-    HFP_HF_VERSION_1_7;
-#endif
+const int btc_hf_client_version = HFP_HF_VERSION_1_7;
 
 #if HFP_DYNAMIC_MEMORY == FALSE
 static hf_client_local_param_t hf_client_local_param;
@@ -206,7 +202,7 @@ bt_status_t btc_hf_client_init(void)
 
     clear_state();
 
-#if (BR_EDR_SET_CTRL_SCO_DATAPATH == TRUE)
+#if (BT_CONTROLLER_INCLUDED == TRUE)
 #if BTM_SCO_HCI_INCLUDED
     uint8_t data_path = ESP_SCO_DATA_PATH_HCI;
 #else
@@ -220,38 +216,6 @@ bt_status_t btc_hf_client_init(void)
 
 /*******************************************************************************
 **
-** Function        btc_hf_client_refuse_connect
-**
-** Description     Refuse a connect request that cannot be attempted because the
-**                 single slot is already opening or in use. A request for the
-**                 slot's own peer is a duplicate and reports nothing, so a
-**                 repeated esp_hf_client_connect() does not look like a dropped
-**                 link while it stays up. A request for any other peer reports
-**                 DISCONNECTED, the same event a failed open would produce.
-**
-** Returns         bt_status_t  Always BT_STATUS_BUSY
-**
-*******************************************************************************/
-static bt_status_t btc_hf_client_refuse_connect(bt_bdaddr_t *bd_addr)
-{
-    if (is_connected(bd_addr)) {
-        return BT_STATUS_BUSY;
-    }
-    if (hf_client_local_param.btc_hf_client_cb.state == ESP_HF_CLIENT_CONNECTION_STATE_CONNECTING &&
-            bdcmp(bd_addr->address, hf_client_local_param.btc_hf_client_cb.connected_bda.address) == 0) {
-        return BT_STATUS_BUSY;
-    }
-
-    esp_hf_client_cb_param_t param;
-    memset(&param, 0, sizeof(param));
-    param.conn_stat.state = ESP_HF_CLIENT_CONNECTION_STATE_DISCONNECTED;
-    memcpy(param.conn_stat.remote_bda, bd_addr->address, sizeof(esp_bd_addr_t));
-    btc_hf_client_cb_to_app(ESP_HF_CLIENT_CONNECTION_STATE_EVT, &param);
-    return BT_STATUS_BUSY;
-}
-
-/*******************************************************************************
-**
 ** Function        btc_hf_client_connect
 **
 ** Description     connect to audio gateway
@@ -261,15 +225,8 @@ static bt_status_t btc_hf_client_refuse_connect(bt_bdaddr_t *bd_addr)
 *******************************************************************************/
 static bt_status_t connect_int( bt_bdaddr_t *bd_addr, uint16_t uuid )
 {
-    UNUSED(uuid);
-
-    /* This profile has a single connection slot, but the shared connect queue
-     * keeps one request per peer and UUID, so a request for a second peer can
-     * reach this callback while the slot is opening or in use. Reject it
-     * instead of overwriting connected_bda and re-opening on the same handle;
-     * a non-success return makes the queue retire this request. */
-    if (hf_client_local_param.btc_hf_client_cb.state != ESP_HF_CLIENT_CONNECTION_STATE_DISCONNECTED) {
-        return btc_hf_client_refuse_connect(bd_addr);
+    if (is_connected(bd_addr)) {
+        return BT_STATUS_BUSY;
     }
 
     hf_client_local_param.btc_hf_client_cb.state = ESP_HF_CLIENT_CONNECTION_STATE_CONNECTING;
@@ -393,19 +350,6 @@ bt_status_t btc_hf_client_disconnect_audio( bt_bdaddr_t *bd_addr )
         return BT_STATUS_SUCCESS;
     }
 
-    return BT_STATUS_FAIL;
-}
-
-bt_status_t btc_hf_client_audio_data_send(uint16_t sync_conn_hdl, uint8_t *p_buff_start, uint8_t *p_data, uint8_t data_len)
-{
-#if (BTM_SCO_HCI_INCLUDED == TRUE) && (BTA_HFP_EXT_CODEC == TRUE)
-    CHECK_HF_CLIENT_SLC_CONNECTED();
-
-    if (sync_conn_hdl != ESP_INVALID_CONN_HANDLE && hf_client_local_param.btc_hf_client_cb.sync_conn_hdl == sync_conn_hdl) {
-        BTA_HfClientAudioDataSend(sync_conn_hdl, p_buff_start, p_data, data_len);
-        return BT_STATUS_SUCCESS;
-    }
-#endif
     return BT_STATUS_FAIL;
 }
 
@@ -593,8 +537,6 @@ static bt_status_t btc_hf_client_send_chld_cmd(esp_hf_chld_type_t type, int idx)
         }
         return BT_STATUS_UNSUPPORTED;
 
-    default:
-        return BT_STATUS_FAIL;
     }
     return BT_STATUS_SUCCESS;
 }
@@ -853,9 +795,6 @@ bt_status_t btc_hf_client_execute_service(BOOLEAN b_enable)
         /* Enable and register with BTA-HFClient */
         BTA_HfClientEnable(bte_hf_client_evt);
         hf_client_local_param.btc_hf_client_features = BTC_HF_CLIENT_FEATURES;
-#if UC_BT_HFP_LC3_ENABLE
-        hf_client_local_param.btc_hf_client_features |= BTA_HF_CLIENT_FEAT_SWB;
-#endif
         if (btc_hf_client_version >= HFP_HF_VERSION_1_7)
         {
             hf_client_local_param.btc_hf_client_features |= BTA_HF_CLIENT_FEAT_ESCO_S4;
@@ -1130,6 +1069,7 @@ void btc_hf_client_cb_handler(btc_msg_t *msg)
                     param.cnum.type = ESP_HF_SUBSCRIBER_SERVICE_TYPE_UNKNOWN;
                 }
                 btc_hf_client_cb_to_app(ESP_HF_CLIENT_CNUM_EVT, &param);
+                break;
             } while (0);
             break;
         case BTA_HF_CLIENT_BTRH_EVT:
@@ -1166,17 +1106,6 @@ void btc_hf_client_cb_handler(btc_msg_t *msg)
         case BTA_HF_CLIENT_AUDIO_MSBC_OPEN_EVT:
             do {
                 param.audio_stat.state = ESP_HF_CLIENT_AUDIO_STATE_CONNECTED_MSBC;
-                memcpy(param.audio_stat.remote_bda, &hf_client_local_param.btc_hf_client_cb.connected_bda,
-                       sizeof(esp_bd_addr_t));
-                hf_client_local_param.btc_hf_client_cb.sync_conn_hdl = p_data->hdr.sync_conn_handle;
-                param.audio_stat.sync_conn_handle = p_data->hdr.sync_conn_handle;
-                param.audio_stat.preferred_frame_size = p_data->audio_stat.preferred_frame_size;
-                btc_hf_client_cb_to_app(ESP_HF_CLIENT_AUDIO_STATE_EVT, &param);
-            } while (0);
-            break;
-        case BTA_HF_CLIENT_AUDIO_LC3_OPEN_EVT:
-            do {
-                param.audio_stat.state = ESP_HF_CLIENT_AUDIO_STATE_CONNECTED_LC3;
                 memcpy(param.audio_stat.remote_bda, &hf_client_local_param.btc_hf_client_cb.connected_bda,
                        sizeof(esp_bd_addr_t));
                 hf_client_local_param.btc_hf_client_cb.sync_conn_hdl = p_data->hdr.sync_conn_handle;

@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2021-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2021-2025 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -153,20 +153,13 @@ TEST_CASE("LEDC output idle level test", "[ledc]")
     ledc_timer_config_t ledc_time_config = create_default_timer_config();
     TEST_ESP_OK(ledc_timer_config(&ledc_time_config));
     TEST_ESP_OK(ledc_channel_config(&ledc_ch_config));
-    gpio_input_enable(PULSE_IO);
 
-    uint32_t current_level = 0;
-    TEST_ESP_OK(ledc_stop(test_speed_mode, LEDC_CHANNEL_0, current_level));
-    vTaskDelay(1000 / portTICK_PERIOD_MS);
-    // check real output level over some period
-    for (int i = 0; i < 40; i++) {
-        TEST_ASSERT_EQUAL_INT32(current_level, gpio_get_level(PULSE_IO));
-        esp_rom_delay_us(50);
-    }
-    // flip the idle level
+    uint32_t current_level = LEDC.channel_group[test_speed_mode].channel[LEDC_CHANNEL_0].conf0.idle_lv;
     TEST_ESP_OK(ledc_stop(test_speed_mode, LEDC_CHANNEL_0, !current_level));
     vTaskDelay(1000 / portTICK_PERIOD_MS);
+    TEST_ASSERT_EQUAL_INT32(!current_level, LEDC.channel_group[test_speed_mode].channel[LEDC_CHANNEL_0].conf0.idle_lv);
     // check real output level over some period
+    gpio_input_enable(PULSE_IO);
     for (int i = 0; i < 40; i++) {
         TEST_ASSERT_EQUAL_INT32(!current_level, gpio_get_level(PULSE_IO));
         esp_rom_delay_us(50);
@@ -385,50 +378,6 @@ TEST_CASE("LEDC fast switching duty with fade_no_wait", "[ledc]")
     fade_teardown();
 }
 
-#if !SOC_LEDC_SUPPORT_FADE_STOP
-static void fade_after_duty_update_test(ledc_mode_t speed_mode, bool thread_safe_update)
-{
-    ledc_channel_config_t ledc_ch_config = initialize_channel_config();
-    ledc_ch_config.speed_mode = speed_mode;
-    ledc_ch_config.duty = 0;
-    ledc_timer_config_t ledc_time_config = create_default_timer_config();
-    ledc_time_config.speed_mode = speed_mode;
-    TEST_ESP_OK(ledc_timer_config(&ledc_time_config));
-    TEST_ESP_OK(ledc_channel_config(&ledc_ch_config));
-    TEST_ESP_OK(ledc_fade_func_install(0));
-
-    TEST_ESP_OK(ledc_set_duty_and_update(speed_mode, LEDC_CHANNEL_0, 4000, 0));
-    vTaskDelay(5 / portTICK_PERIOD_MS);
-    if (thread_safe_update) {
-        TEST_ESP_OK(ledc_set_duty_and_update(speed_mode, LEDC_CHANNEL_0, 0, 0));
-    } else {
-        TEST_ESP_OK(ledc_set_duty(speed_mode, LEDC_CHANNEL_0, 0));
-        TEST_ESP_OK(ledc_update_duty(speed_mode, LEDC_CHANNEL_0));
-    }
-
-    int64_t fade_start = esp_timer_get_time();
-    TEST_ESP_OK(ledc_set_fade_time_and_start(speed_mode, LEDC_CHANNEL_0, 3000, 200, LEDC_FADE_NO_WAIT));
-    TEST_ASSERT_LESS_THAN(20000, esp_timer_get_time() - fade_start);
-    vTaskDelay(100 / portTICK_PERIOD_MS);
-    TEST_ASSERT_INT32_WITHIN(300, 1500, ledc_get_duty(speed_mode, LEDC_CHANNEL_0));
-    vTaskDelay(150 / portTICK_PERIOD_MS);
-    TEST_ASSERT_EQUAL_INT32(3000, ledc_get_duty(speed_mode, LEDC_CHANNEL_0));
-
-    ledc_fade_func_uninstall();
-    ledc_ch_config.deconfigure = true;
-    TEST_ESP_OK(ledc_channel_config(&ledc_ch_config));
-}
-
-TEST_CASE("LEDC fade started right after duty update", "[ledc]")
-{
-    ledc_mode_t speed_mode_list[LEDC_SPEED_MODE_MAX] = SPEED_MODE_LIST;
-    for (int i = 0; i < LEDC_SPEED_MODE_MAX; i++) {
-        fade_after_duty_update_test(speed_mode_list[i], true);
-        fade_after_duty_update_test(speed_mode_list[i], false);
-    }
-}
-#endif
-
 #if SOC_LEDC_SUPPORT_FADE_STOP
 TEST_CASE("LEDC fade stop test", "[ledc]")
 {
@@ -540,10 +489,8 @@ static void frequency_set_get(ledc_mode_t speed_mode, ledc_timer_t timer, uint32
     TEST_ESP_OK(ledc_set_freq(speed_mode, timer, desired_freq));
     vTaskDelay(10 / portTICK_PERIOD_MS);
     uint32_t cnt_duration_ms = (theoretical_freq > 5000) ? 50 : ((theoretical_freq > 2000) ? 100 : 200);
-    int64_t window_us = 0;
-    int pulse_cnt = wave_count(cnt_duration_ms, &window_us);
-    // The counting window is shorter than cnt_duration_ms, so use the measured window
-    int real_freq = pulse_cnt * 1000000LL / window_us;
+    int pulse_cnt = wave_count(cnt_duration_ms);
+    int real_freq = pulse_cnt * 1000 / cnt_duration_ms;
     TEST_ASSERT_INT16_WITHIN(error, theoretical_freq, real_freq);
     TEST_ASSERT_EQUAL_INT32(theoretical_freq, ledc_get_freq(speed_mode, timer));
 }
@@ -576,7 +523,7 @@ static void timer_frequency_test(ledc_channel_t channel, ledc_timer_bit_t timer_
     } else if (clk_src_freq == 60 * 1000 * 1000) {
         theoretical_freq = 8993;
     }
-    frequency_set_get(speed_mode, timer, 9000, theoretical_freq, 100);
+    frequency_set_get(speed_mode, timer, 9000, theoretical_freq, 60);
 #endif
 
     // Pause and de-configure the timer so that it won't affect the following test cases
@@ -645,8 +592,10 @@ TEST_CASE("LEDC timer select specific clock source", "[ledc]")
     TEST_ESP_OK(ledc_channel_config(&ledc_ch_config));
 
     if (test_speed_mode == LEDC_LOW_SPEED_MODE) {
+#if SOC_CLK_RC_FAST_SUPPORT_CALIBRATION // Otherwise, the frequency of output PWM signal may not be very accurate
         printf("Check LEDC_USE_RC_FAST_CLK for a 100Hz signal\n");
         timer_set_clk_src_and_freq_test(test_speed_mode, LEDC_USE_RC_FAST_CLK, LEDC_TIMER_10_BIT, 100);
+#endif
 #if SOC_LEDC_SUPPORT_XTAL_CLOCK
         printf("Check LEDC_USE_XTAL_CLK for a 400Hz signal\n");
         timer_set_clk_src_and_freq_test(test_speed_mode, LEDC_USE_XTAL_CLK, LEDC_TIMER_13_BIT, 400);

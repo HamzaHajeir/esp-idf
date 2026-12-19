@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2018-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2018-2025 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -12,7 +12,6 @@
 #include "esp_log.h"
 #include "esp_ipc_isr.h"
 #include "sdkconfig.h"
-#include "soc/soc_caps.h"
 #include "esp_rom_serial_output.h"
 #include "soc/dport_reg.h"
 #include "soc/gpio_reg.h"
@@ -20,20 +19,15 @@
 #include "esp_cpu.h"
 #include "soc/rtc.h"
 #include "esp_private/rtc_clk.h"
-#if SOC_WDT_SUPPORTED || SOC_RTC_WDT_SUPPORTED
 #include "hal/wdt_hal.h"
-#endif
 #include "hal/uart_ll.h"
 #include "soc/soc_memory_layout.h"
 #include "esp_private/cache_err_int.h"
 
 #include "esp32/rom/cache.h"
 #include "esp32/rom/rtc.h"
-#include "soc/dport_access.h"
-#include "hal/sdmmc_hal.h"
-#include "hal/sdmmc_ll.h"
 
-FORCE_INLINE_ATTR void reset_uart_tx_fifos(void)
+void esp_system_reset_modules_on_exit(void)
 {
     // Flush any data left in UART FIFOs before reset the UART peripheral
     for (int i = 0; i < SOC_UART_HP_NUM; ++i) {
@@ -41,30 +35,14 @@ FORCE_INLINE_ATTR void reset_uart_tx_fifos(void)
             esp_rom_output_tx_wait_idle(i);
         }
     }
-}
 
-FORCE_INLINE_ATTR void abort_sdmmc_dma(void)
-{
-    if ((DPORT_REG_READ(DPORT_WIFI_CLK_EN_REG) & DPORT_WIFI_CLK_SDIO_HOST_EN) != 0) {
-        sdmmc_hal_context_t hal = {
-            .dev = SDMMC_LL_GET_HW(0),
-        };
-        (void)sdmmc_hal_abort_dma(&hal);
-    }
-}
-
-FORCE_INLINE_ATTR void reset_wifi_bt(void)
-{
     // Reset wifi/bluetooth/ethernet/sdio (bb/mac)
     DPORT_SET_PERI_REG_MASK(DPORT_CORE_RST_EN_REG,
                             DPORT_WIFIBB_RST | DPORT_FE_RST | DPORT_WIFIMAC_RST | DPORT_BTBB_RST |
                             DPORT_BTMAC_RST  | DPORT_SDIO_RST | DPORT_SDIO_HOST_RST | DPORT_EMAC_RST |
                             DPORT_MACPWR_RST | DPORT_RW_BTMAC_RST | DPORT_RW_BTLP_RST);
     DPORT_REG_WRITE(DPORT_CORE_RST_EN_REG, 0);
-}
 
-FORCE_INLINE_ATTR void reset_peripherals(void)
-{
     // Reset timer, spi, uart, mcpwm
     DPORT_SET_PERI_REG_MASK(DPORT_PERIP_RST_EN_REG,
                             //UART TX FIFO cannot be reset correctly on ESP32, so reset the UART memory by DPORT here.
@@ -77,25 +55,12 @@ FORCE_INLINE_ATTR void reset_peripherals(void)
                             DPORT_I2S0_RST | DPORT_I2S1_RST |
                             DPORT_UHCI0_RST | DPORT_UHCI1_RST);
     DPORT_REG_WRITE(DPORT_PERIP_RST_EN_REG, 0);
-}
 
-FORCE_INLINE_ATTR void reset_crypto(void)
-{
     // Reset crypto peripherals. This ensures a clean state for the crypto peripherals after a CPU restart and hence
     // avoiding any possibility with crypto failure in ROM security workflows.
     DPORT_SET_PERI_REG_MASK(DPORT_PERI_RST_EN_REG, DPORT_PERI_EN_AES | DPORT_PERI_EN_RSA |
                             DPORT_PERI_EN_SHA | DPORT_PERI_EN_DIGITAL_SIGNATURE);
     DPORT_REG_WRITE(DPORT_PERI_RST_EN_REG, 0);
-}
-
-void esp_system_reset_modules_on_exit(void)
-{
-    reset_uart_tx_fifos();
-    // Stop the SDMMC DMA before resetting the SDMMC module.
-    abort_sdmmc_dma();
-    reset_wifi_bt();
-    reset_peripherals();
-    reset_crypto();
 }
 
 /* "inner" restart function for after RTOS, interrupts & anything else on this
@@ -107,7 +72,6 @@ void esp_restart_noos(void)
     // Disable interrupts
     esp_cpu_intr_disable(0xFFFFFFFF);
 
-#if SOC_RTC_WDT_SUPPORTED
     // Enable RTC watchdog for 1 second
     wdt_hal_context_t rtc_wdt_ctx;
     wdt_hal_init(&rtc_wdt_ctx, WDT_RWDT, 0, false);
@@ -118,7 +82,6 @@ void esp_restart_noos(void)
 
     //Enable flash boot mode so that flash booting after restart is protected by the RTC WDT.
     wdt_hal_set_flashboot_en(&rtc_wdt_ctx, true);
-#endif /* SOC_RTC_WDT_SUPPORTED */
 
     // Reset and stall the other CPU.
     // CPU must be reset before stalling, in case it was running a s32c1i
@@ -132,7 +95,6 @@ void esp_restart_noos(void)
     // Other core is now stalled, can access DPORT registers directly
     esp_ipc_isr_stall_abort();
 
-#if SOC_WDT_SUPPORTED
     //Todo: Refactor to use Interrupt or Task Watchdog API, and a system level WDT context
     // Disable TG0/TG1 watchdogs
     wdt_hal_context_t wdt0_context = {.inst = WDT_MWDT0, .mwdt_dev = &TIMERG0};
@@ -144,7 +106,6 @@ void esp_restart_noos(void)
     wdt_hal_write_protect_disable(&wdt1_context);
     wdt_hal_disable(&wdt1_context);
     wdt_hal_write_protect_enable(&wdt1_context);
-#endif /* SOC_WDT_SUPPORTED */
 
 #ifdef CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM
     if (esp_ptr_external_ram(esp_cpu_get_sp())) {

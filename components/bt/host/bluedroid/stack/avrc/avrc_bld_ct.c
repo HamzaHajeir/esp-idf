@@ -188,10 +188,6 @@ static tAVRC_STS avrc_bld_set_player_value_cmd(tAVRC_SET_APP_VALUE_CMD *p_cmd, B
 {
     UINT8 *p_data, *p_start;
 
-    if (p_cmd->p_vals == NULL) {
-        return AVRC_STS_BAD_PARAM;
-    }
-
     /* get the existing length, if any, and also the num attributes */
     p_start = (UINT8 *)(p_pkt + 1) + p_pkt->offset;
     p_data = p_start + 2; /* pdu + rsvd */
@@ -203,108 +199,6 @@ static tAVRC_STS avrc_bld_set_player_value_cmd(tAVRC_SET_APP_VALUE_CMD *p_cmd, B
     UINT8_TO_BE_STREAM(p_data, p_cmd->p_vals->attr_val);
 
     p_pkt->len = (p_data - p_start);
-    return AVRC_STS_NO_ERROR;
-}
-
-/*******************************************************************************
-**
-** Function         avrc_bld_list_app_values_cmd
-**
-** Description      Build ListPlayerApplicationSettingValues.
-**
-*******************************************************************************/
-static tAVRC_STS avrc_bld_list_app_values_cmd(UINT8 attr_id, BT_HDR *p_pkt)
-{
-    UINT8 *p_data, *p_start;
-
-    p_start = (UINT8 *)(p_pkt + 1) + p_pkt->offset;
-    p_data = p_start + 2; /* pdu + rsvd */
-    UINT16_TO_BE_STREAM(p_data, 1);
-    UINT8_TO_BE_STREAM(p_data, attr_id);
-    p_pkt->len = (UINT16)(p_data - p_start);
-    return AVRC_STS_NO_ERROR;
-}
-
-/*******************************************************************************
-**
-** Function         avrc_bld_app_id_list_cmd
-**
-** Description      Build GetCurrentPlayerApplicationSettingValue or
-**                  GetPlayerApplicationSettingAttributeText.
-**
-*******************************************************************************/
-static tAVRC_STS avrc_bld_app_id_list_cmd(UINT8 num, const UINT8 *ids, BT_HDR *p_pkt)
-{
-    UINT8 *p_data, *p_start;
-    UINT8 i;
-
-    if (num == 0 || num > AVRC_MAX_APP_ATTR_SIZE || ids == NULL) {
-        return AVRC_STS_BAD_PARAM;
-    }
-
-    p_start = (UINT8 *)(p_pkt + 1) + p_pkt->offset;
-    p_data = p_start + 2; /* pdu + rsvd */
-    UINT16_TO_BE_STREAM(p_data, (UINT16)(1 + num));
-    UINT8_TO_BE_STREAM(p_data, num);
-    for (i = 0; i < num; i++) {
-        UINT8_TO_BE_STREAM(p_data, ids[i]);
-    }
-    p_pkt->len = (UINT16)(p_data - p_start);
-    return AVRC_STS_NO_ERROR;
-}
-
-/*******************************************************************************
-**
-** Function         avrc_bld_app_value_text_cmd
-**
-** Description      Build GetPlayerApplicationSettingValueText.
-**
-*******************************************************************************/
-static tAVRC_STS avrc_bld_app_value_text_cmd(UINT8 attr_id, UINT8 num, const UINT8 *vals, BT_HDR *p_pkt)
-{
-    UINT8 *p_data, *p_start;
-    UINT8 i;
-
-    if (num == 0 || num > AVRC_MAX_APP_ATTR_SIZE || vals == NULL) {
-        return AVRC_STS_BAD_PARAM;
-    }
-
-    p_start = (UINT8 *)(p_pkt + 1) + p_pkt->offset;
-    p_data = p_start + 2; /* pdu + rsvd */
-    UINT16_TO_BE_STREAM(p_data, (UINT16)(2 + num));
-    UINT8_TO_BE_STREAM(p_data, attr_id);
-    UINT8_TO_BE_STREAM(p_data, num);
-    for (i = 0; i < num; i++) {
-        UINT8_TO_BE_STREAM(p_data, vals[i]);
-    }
-    p_pkt->len = (UINT16)(p_data - p_start);
-    return AVRC_STS_NO_ERROR;
-}
-
-/*******************************************************************************
-**
-** Function         avrc_bld_inform_charset_cmd
-**
-** Description      Build InformDisplayableCharacterSet.
-**
-*******************************************************************************/
-static tAVRC_STS avrc_bld_inform_charset_cmd(UINT8 num, const UINT16 *charsets, BT_HDR *p_pkt)
-{
-    UINT8 *p_data, *p_start;
-    UINT8 i;
-
-    if (num == 0 || num > AVRC_MAX_CHARSET_SIZE || charsets == NULL) {
-        return AVRC_STS_BAD_PARAM;
-    }
-
-    p_start = (UINT8 *)(p_pkt + 1) + p_pkt->offset;
-    p_data = p_start + 2; /* pdu + rsvd */
-    UINT16_TO_BE_STREAM(p_data, (UINT16)(1 + num * 2));
-    UINT8_TO_BE_STREAM(p_data, num);
-    for (i = 0; i < num; i++) {
-        UINT16_TO_BE_STREAM(p_data, charsets[i]);
-    }
-    p_pkt->len = (UINT16)(p_data - p_start);
     return AVRC_STS_NO_ERROR;
 }
 
@@ -322,10 +216,6 @@ static tAVRC_STS avrc_bld_get_element_attr_cmd (tAVRC_GET_ELEM_ATTRS_CMD *p_cmd,
 {
     int i;
     UINT8   *p_data, *p_start;
-
-    if (p_cmd->num_attr > AVRC_MAX_ELEM_ATTR_SIZE) {
-        return AVRC_STS_BAD_PARAM;
-    }
 
     AVRC_TRACE_API("avrc_bld_get_element_attr_cmd num_attr: %d", p_cmd->num_attr);
     /* get the existing length, if any, and also the num attributes */
@@ -394,13 +284,12 @@ tAVRC_STS AVRC_BldCommand( tAVRC_COMMAND *p_cmd, BT_HDR **pp_pkt)
     BT_HDR  *p_pkt;
     BOOLEAN alloc = FALSE;
 
+    AVRC_TRACE_API("AVRC_BldCommand: pdu=%x status=%x", p_cmd->cmd.pdu, p_cmd->cmd.status);
     if (!p_cmd || !pp_pkt) {
         AVRC_TRACE_API("AVRC_BldCommand. Invalid parameters passed. p_cmd=%p, pp_pkt=%p",
                        p_cmd, pp_pkt);
         return AVRC_STS_BAD_PARAM;
     }
-
-    AVRC_TRACE_API("AVRC_BldCommand: pdu=%x status=%x", p_cmd->cmd.pdu, p_cmd->cmd.status);
 
     if (*pp_pkt == NULL) {
         if ((*pp_pkt = avrc_bld_init_cmd_buffer(p_cmd)) == NULL) {
@@ -426,33 +315,8 @@ tAVRC_STS AVRC_BldCommand( tAVRC_COMMAND *p_cmd, BT_HDR **pp_pkt)
         break;
 #endif
 
-    case AVRC_PDU_LIST_PLAYER_APP_ATTR:       /* 0x11 */
-        status = AVRC_STS_NO_ERROR;
-        break;
-
-    case AVRC_PDU_LIST_PLAYER_APP_VALUES:     /* 0x12 */
-        status = avrc_bld_list_app_values_cmd(p_cmd->list_app_values.attr_id, p_pkt);
-        break;
-
-    case AVRC_PDU_GET_CUR_PLAYER_APP_VALUE:   /* 0x13 */
-        status = avrc_bld_app_id_list_cmd(p_cmd->get_cur_app_val.num_attr, p_cmd->get_cur_app_val.attrs, p_pkt);
-        break;
-
     case AVRC_PDU_SET_PLAYER_APP_VALUE:       /* 0x14 */
         status = avrc_bld_set_player_value_cmd(&p_cmd->set_app_val, p_pkt);
-        break;
-
-    case AVRC_PDU_GET_PLAYER_APP_ATTR_TEXT:   /* 0x15 */
-        status = avrc_bld_app_id_list_cmd(p_cmd->get_app_attr_txt.num_attr, p_cmd->get_app_attr_txt.attrs, p_pkt);
-        break;
-
-    case AVRC_PDU_GET_PLAYER_APP_VALUE_TEXT:  /* 0x16 */
-        status = avrc_bld_app_value_text_cmd(p_cmd->get_app_val_txt.attr_id, p_cmd->get_app_val_txt.num_val,
-                                             p_cmd->get_app_val_txt.vals, p_pkt);
-        break;
-
-    case AVRC_PDU_INFORM_DISPLAY_CHARSET:     /* 0x17 */
-        status = avrc_bld_inform_charset_cmd(p_cmd->inform_charset.num_id, p_cmd->inform_charset.charsets, p_pkt);
         break;
 
     case AVRC_PDU_GET_ELEMENT_ATTR:         /* 0x20 */
@@ -463,17 +327,11 @@ tAVRC_STS AVRC_BldCommand( tAVRC_COMMAND *p_cmd, BT_HDR **pp_pkt)
         status = avrc_bld_get_play_status_cmd(&p_cmd->get_play_status, p_pkt);
         break;
 
-#if (AVRC_ADV_CTRL_INCLUDED == TRUE)
     case AVRC_PDU_REGISTER_NOTIFICATION:      /* 0x31 */
         status = avrc_bld_register_change_notfn(p_cmd->reg_notif.event_id, p_cmd->reg_notif.param, p_pkt);
         break;
-#endif
     case AVRC_PDU_GET_CAPABILITIES:
         status = avrc_bld_get_caps_cmd(&p_cmd->get_caps, p_pkt);
-        break;
-
-    default:
-        status = AVRC_STS_BAD_PARAM;
         break;
     }
 

@@ -1,5 +1,0 @@
-[mapping:esp_hal_sd]
-archive: libesp_hal_sd.a
-entries:
-    if SOC_SDMMC_HOST_SUPPORTED = y:
-        sdmmc_hal_iram (noflash)

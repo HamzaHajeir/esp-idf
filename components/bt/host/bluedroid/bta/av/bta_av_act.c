@@ -31,7 +31,6 @@
 #include "bta_av_int.h"
 #include "stack/avdt_api.h"
 #include "bta/utl.h"
-#include "stack/sdp_api.h"
 #include "stack/l2c_api.h"
 #include "osi/allocator.h"
 #include "osi/list.h"
@@ -62,10 +61,6 @@
 #endif
 
 static void bta_av_acp_sig_timer_cback (TIMER_LIST_ENT *p_tle);
-static BOOLEAN bta_av_rc_disc_same_stream(UINT8 a, UINT8 b);
-static void bta_av_rc_disc_clear_pending_stream(UINT8 stream);
-static void bta_av_rc_disc_clear_pending_rc(UINT8 rc_handle);
-static BOOLEAN bta_av_rc_disc_peer_gone(UINT8 disc);
 
 /*******************************************************************************
 **
@@ -267,8 +262,8 @@ static void bta_av_rc_msg_cback(UINT8 handle, UINT8 label, UINT8 opcode, tAVRC_M
     }
 
     /* Create a copy of the message */
-    size_t buf_size = sizeof(tBTA_AV_RC_MSG) + data_len;
-    tBTA_AV_RC_MSG *p_buf = (tBTA_AV_RC_MSG *)osi_malloc(buf_size);
+    tBTA_AV_RC_MSG *p_buf =
+        (tBTA_AV_RC_MSG *)osi_malloc((UINT16)(sizeof(tBTA_AV_RC_MSG) + data_len));
     if (p_buf != NULL) {
         p_buf->hdr.event = BTA_AV_AVRC_MSG_EVT;
         p_buf->handle = handle;
@@ -303,18 +298,12 @@ UINT8 bta_av_rc_create(tBTA_AV_CB *p_cb, UINT8 role, UINT8 shdl, UINT8 lidx)
     tAVRC_CONN_CB ccb;
     BD_ADDR_PTR   bda = (BD_ADDR_PTR)bd_addr_any;
     UINT8         status = BTA_AV_RC_ROLE_ACP;
-    tBTA_AV_SCB  *p_scb = NULL;
+    tBTA_AV_SCB  *p_scb = p_cb->p_scb[shdl - 1];
     int i;
     UINT8   rc_handle;
     tBTA_AV_RCB *p_rcb;
 
-    if (shdl > 0 && shdl <= BTA_AV_NUM_STRS) {
-        p_scb = p_cb->p_scb[shdl - 1];
-    }
     if (role == AVCT_INT) {
-        if (p_scb == NULL) {
-            return BTA_AV_RC_HANDLE_NONE;
-        }
         bda = p_scb->peer_addr;
         status = BTA_AV_RC_ROLE_INT;
     } else {
@@ -336,11 +325,6 @@ UINT8 bta_av_rc_create(tBTA_AV_CB *p_cb, UINT8 role, UINT8 shdl, UINT8 lidx)
         return BTA_AV_RC_HANDLE_NONE;
     }
 
-    if (rc_handle >= BTA_AV_NUM_RCB) {
-        APPL_TRACE_ERROR("bta_av_rc_create: EINVAL rc_handle %u", rc_handle);
-        AVRC_Close(rc_handle);
-        return BTA_AV_RC_HANDLE_NONE;
-    }
     i = rc_handle;
     p_rcb = &p_cb->rcb[i];
 
@@ -553,7 +537,7 @@ void bta_av_rc_opened(tBTA_AV_CB *p_cb, tBTA_AV_DATA *p_data)
         rc_open.sdp_disc_done = FALSE;
         bta_av_rc_disc(disc);
     }
-    bta_av_safe_cback(BTA_AV_RC_OPEN_EVT, (tBTA_AV *) &rc_open);
+    (*p_cb->p_cback)(BTA_AV_RC_OPEN_EVT, (tBTA_AV *) &rc_open);
 
 }
 
@@ -850,7 +834,7 @@ void bta_av_rc_msg(tBTA_AV_CB *p_cb, tBTA_AV_DATA *p_data)
     tBTA_AV     av;
     BT_HDR      *p_pkt = NULL;
     tAVRC_MSG_VENDOR    *p_vendor = &p_data->rc_msg.msg.vendor;
-    BOOLEAN is_inquiry = ((p_data->rc_msg.msg.hdr.ctype == AVRC_CMD_SPEC_INQ) || (p_data->rc_msg.msg.hdr.ctype == AVRC_CMD_GEN_INQ));
+    BOOLEAN is_inquiry = ((p_data->rc_msg.msg.hdr.ctype == AVRC_CMD_SPEC_INQ) || p_data->rc_msg.msg.hdr.ctype == AVRC_CMD_GEN_INQ);
 #if (AVRC_METADATA_INCLUDED == TRUE)
     UINT8       ctype = 0;
     tAVRC_RESPONSE  rc_rsp;
@@ -952,9 +936,7 @@ void bta_av_rc_msg(tBTA_AV_CB *p_cb, tBTA_AV_DATA *p_data)
         /* else if not configured to support vendor specific and it's a command */
         else if (!(p_cb->features & BTA_AV_FEAT_VENDOR)  &&
                  p_data->rc_msg.msg.hdr.ctype <= AVRC_CMD_GEN_INQ) {
-            if (p_data->rc_msg.msg.vendor.p_vendor_data != NULL &&
-                p_data->rc_msg.msg.vendor.vendor_len >= 5 &&
-                p_data->rc_msg.msg.vendor.p_vendor_data[0] == AVRC_PDU_INVALID) {
+            if (p_data->rc_msg.msg.vendor.p_vendor_data[0] == AVRC_PDU_INVALID) {
                 /* reject it */
                 p_data->rc_msg.msg.hdr.ctype = BTA_AV_RSP_REJ;
                 p_data->rc_msg.msg.vendor.p_vendor_data[4] = AVRC_STS_BAD_CMD;
@@ -979,7 +961,7 @@ void bta_av_rc_msg(tBTA_AV_CB *p_cb, tBTA_AV_DATA *p_data)
     /* call callback */
     if (evt != 0) {
         av.remote_cmd.rc_handle = p_data->rc_msg.handle;
-        bta_av_safe_cback(evt, &av);
+        (*p_cb->p_cback)(evt, &av);
     }
 }
 
@@ -1220,10 +1202,6 @@ void bta_av_conn_chg(tBTA_AV_DATA *p_data)
             p_cb->conn_audio &= ~mask;
             p_cb->conn_video &= ~mask;
 
-            /* Drop a queued AVRCP SDP for this stream before its address is
-             * cleared. disc_done() would otherwise search whatever is left. */
-            bta_av_rc_disc_clear_pending_stream((UINT8)(index + 1));
-
             /* the stream is closed.
              * clear the peer address, so it would not mess up the AVRCP for the next round of operation */
             bdcpy(p_scb->peer_addr, bd_addr_null);
@@ -1248,7 +1226,6 @@ void bta_av_conn_chg(tBTA_AV_DATA *p_data)
                              bta_av_cb.rcb[i].handle, bta_av_cb.rcb[i].status,
                              bta_av_cb.rcb[i].shdl, bta_av_cb.rcb[i].lidx);
             if (bta_av_cb.rcb[i].shdl == index + 1) {
-                bta_av_rc_disc_clear_pending_rc(bta_av_cb.rcb[i].handle);
                 bta_av_del_rc(&bta_av_cb.rcb[i]);
                 break;
             }
@@ -1312,17 +1289,7 @@ void bta_av_disable(tBTA_AV_CB *p_cb, tBTA_AV_DATA *p_data)
 
     bta_av_close_all_rc(p_cb);
 
-    /* Clear both before cancelling. SDP_CancelServiceSearch() can invoke the
-     * discovery callback synchronously, and that callback only queues
-     * BTA_AV_SDP_AVRC_DISC_EVT. A queued request left in pending_disc would
-     * make bta_av_rc_disc_done() start another search while AV is going down. */
-    p_cb->disc = 0;
-    p_cb->pending_disc = 0;
-    if (p_cb->p_disc_db) {
-        /* SDP may still be writing into this buffer (AVRCP discovery). */
-        SDP_CancelServiceSearch(p_cb->p_disc_db);
-        utl_freebuf((void **) &p_cb->p_disc_db);
-    }
+    utl_freebuf((void **) &p_cb->p_disc_db);
 
     /* disable audio/video - de-register all channels,
      * expect BTA_AV_DEREG_COMP_EVT when deregister is complete */
@@ -1368,7 +1335,6 @@ void bta_av_sig_chg(tBTA_AV_DATA *p_data)
     int     xx;
     UINT8   mask;
     tBTA_AV_LCB *p_lcb = NULL;
-    tBTA_AV_RCB *p_rcb = NULL;
 
     APPL_TRACE_DEBUG("bta_av_sig_chg event: %d", event);
     if (event == AVDT_CONNECT_IND_EVT) {
@@ -1446,20 +1412,6 @@ void bta_av_sig_chg(tBTA_AV_DATA *p_data)
                 }
             }
         }
-
-        /* The acceptor RCB of this link gets its shdl only when a stream opens. If no stream
-         * opened, nothing deletes the RCB and its AVCTP ccb leaks until the device reboots. */
-        if (p_lcb && p_lcb->lidx != 0 && p_lcb->lidx != (BTA_AV_NUM_LINKS + 1)) {
-            for (xx = 0; xx < BTA_AV_NUM_RCB; xx++) {
-                p_rcb = &p_cb->rcb[xx];
-                if (p_rcb->handle != BTA_AV_RC_HANDLE_NONE && p_rcb->lidx == p_lcb->lidx &&
-                        p_rcb->shdl == 0 && !(p_rcb->status & BTA_AV_RC_CONN_MASK)) {
-                    APPL_TRACE_DEBUG("bta_av_sig_chg: delete unused rcb[%d] handle:%d lidx:%d", xx,
-                                     p_rcb->handle, p_rcb->lidx);
-                    bta_av_del_rc(p_rcb);
-                }
-            }
-        }
     }
     APPL_TRACE_DEBUG("conn_lcb: 0x%x", p_cb->conn_lcb);
 }
@@ -1493,7 +1445,7 @@ void bta_av_sig_timer(tBTA_AV_DATA *p_data)
             if (!p_lcb->conn_msk) {
                 bta_sys_start_timer(&p_cb->sig_tmr, BTA_AV_SIG_TIMER_EVT, BTA_AV_SIG_TIME_VAL);
                 bdcpy(pend.bd_addr, p_lcb->addr);
-                bta_av_safe_cback(BTA_AV_PENDING_EVT, (tBTA_AV *) &pend);
+                (*p_cb->p_cback)(BTA_AV_PENDING_EVT, (tBTA_AV *) &pend);
             }
         }
     }
@@ -1571,33 +1523,13 @@ static UINT16 bta_av_extra_tg_cover_art_l2cap_psm(void)
     tBTA_AV_CB          *p_cb = &bta_av_cb;
     tSDP_DISC_REC       *p_rec = NULL;
     tSDP_DISC_ATTR      *p_add_prot_desc, *p_prot_desc;
-    tSDP_DISC_ATTR      *p_attr;
     tSDP_PROTOCOL_ELEM  elem_l2cap, elem_obex;
     UINT16              l2cap_psm = 0;
-    UINT16              peer_rc_version;
-    UINT16              categories;
 
     while (TRUE) {
         /* get next record; if none found, we're done */
         if ((p_rec = SDP_FindServiceInDb(p_cb->p_disc_db, UUID_SERVCLASS_AV_REM_CTRL_TARGET, p_rec)) == NULL) {
             break;
-        }
-
-        /* Only a Target record that advertises AVRCP 1.6 Cover Art can
-         * provide the Cover Art image channel. */
-        peer_rc_version = 0;
-        categories = 0;
-        p_attr = SDP_FindAttributeInRec(p_rec, ATTR_ID_BT_PROFILE_DESC_LIST);
-        if (p_attr != NULL) {
-            SDP_FindProfileVersionInRec(p_rec, UUID_SERVCLASS_AV_REMOTE_CONTROL, &peer_rc_version);
-        }
-        p_attr = SDP_FindAttributeInRec(p_rec, ATTR_ID_SUPPORTED_FEATURES);
-        if (p_attr != NULL) {
-            categories = p_attr->attr_value.v.u16;
-        }
-        if (peer_rc_version < AVRC_REV_1_6 ||
-                (categories & AVRC_SUPF_TG_COVER_ART) == 0) {
-            continue;
         }
 
         p_add_prot_desc = SDP_FindAttributeInRec(p_rec, ATTR_ID_ADDITION_PROTO_DESC_LISTS);
@@ -1609,7 +1541,7 @@ static UINT16 bta_av_extra_tg_cover_art_l2cap_psm(void)
                 {
                     /* found */
                     l2cap_psm = elem_l2cap.params[0];
-                    return l2cap_psm;
+                    break;
                 }
             }
         }
@@ -1618,48 +1550,6 @@ static UINT16 bta_av_extra_tg_cover_art_l2cap_psm(void)
 }
 
 #endif /* BTA_AV_CA_INCLUDED */
-
-/*******************************************************************************
-**
-** Function         bta_av_mask_peer_rc_categories
-**
-** Description      Keep only SDP Supported Features bits defined for the
-**                  advertised AVRCP profile version (AVRCP 1.6.3 Table 8.1/8.2).
-**                  Category 1-4: 1.0+; TG App Settings / Group Navigation: 1.3+;
-**                  Browsing / TG Multiple Players: 1.4+; Cover Art: 1.6+.
-**
-** Returns          version-valid Supported Features bitmap
-**
-*******************************************************************************/
-static UINT16 bta_av_mask_peer_rc_categories(UINT16 service_uuid, UINT16 version,
-                                             UINT16 categories)
-{
-    UINT16 mask = AVRC_SUPF_CT_CAT1 | AVRC_SUPF_CT_CAT2 |
-                  AVRC_SUPF_CT_CAT3 | AVRC_SUPF_CT_CAT4;
-    BOOLEAN is_tg = (service_uuid == UUID_SERVCLASS_AV_REM_CTRL_TARGET);
-
-    if (version >= AVRC_REV_1_3 && is_tg) {
-        mask |= (AVRC_SUPF_TG_APP_SETTINGS | AVRC_SUPF_TG_GROUP_NAVI);
-    }
-
-    if (version >= AVRC_REV_1_4) {
-        mask |= AVRC_SUPF_CT_BROWSE;
-        if (is_tg) {
-            mask |= AVRC_SUPF_TG_MULTI_PLAYER;
-        }
-    }
-
-    if (version >= AVRC_REV_1_6) {
-        if (is_tg) {
-            mask |= AVRC_SUPF_TG_COVER_ART;
-        } else {
-            mask |= (AVRC_SUPF_CT_COVER_ART_GIP | AVRC_SUPF_CT_COVER_ART_GI |
-                     AVRC_SUPF_CT_COVER_ART_GLT);
-        }
-    }
-
-    return (UINT16)(categories & mask);
-}
 
 /*******************************************************************************
 **
@@ -1702,41 +1592,34 @@ tBTA_AV_FEAT bta_av_check_peer_rc_features (UINT16 service_uuid, UINT16 *rc_feat
             /* get profile version (if failure, version parameter is not updated) */
             SDP_FindProfileVersionInRec(p_rec, UUID_SERVCLASS_AV_REMOTE_CONTROL, &peer_rc_version);
             APPL_TRACE_DEBUG("peer_rc_version 0x%x", peer_rc_version);
+
+            if (peer_rc_version >= AVRC_REV_1_3) {
+                peer_features |= (BTA_AV_FEAT_VENDOR | BTA_AV_FEAT_METADATA);
+            }
+
+            if (peer_rc_version >= AVRC_REV_1_4) {
+                peer_features |= (BTA_AV_FEAT_ADV_CTRL);
+                /* get supported categories */
+                if ((p_attr = SDP_FindAttributeInRec(p_rec,
+                                                     ATTR_ID_SUPPORTED_FEATURES)) != NULL) {
+                    categories = p_attr->attr_value.v.u16;
+                    if (categories & AVRC_SUPF_CT_BROWSE) {
+                        peer_features |= (BTA_AV_FEAT_BROWSE);
+                    }
+                    if ((service_uuid == UUID_SERVCLASS_AV_REM_CTRL_TARGET) && (categories & AVRC_SUPF_TG_COVER_ART)) {
+                        /* remote target support cover art */
+                        peer_features |= BTA_AV_FEAT_COVER_ART;
+                    }
+                }
+            }
         }
-
-        /* Supported Features is Mandatory since AVRCP 1.0 (Table 8.1 / 8.2) */
-        if ((p_attr = SDP_FindAttributeInRec(p_rec, ATTR_ID_SUPPORTED_FEATURES)) != NULL) {
-            categories = p_attr->attr_value.v.u16;
-        }
-    }
-
-    categories = bta_av_mask_peer_rc_categories(service_uuid, peer_rc_version, categories);
-
-    /* AVRCP 1.3: Metadata Transfer / Vendor Unique (Table 3.1 items 10-15) */
-    if (peer_rc_version >= AVRC_REV_1_3) {
-        peer_features |= (BTA_AV_FEAT_VENDOR | BTA_AV_FEAT_METADATA);
-    }
-
-    /* AVRCP 1.4: Advanced Control and Browsing (Table 3.1 / Table 8.x bit 6) */
-    if (peer_rc_version >= AVRC_REV_1_4) {
-        peer_features |= BTA_AV_FEAT_ADV_CTRL;
-        if (categories & AVRC_SUPF_CT_BROWSE) {
-            peer_features |= BTA_AV_FEAT_BROWSE;
-        }
-    }
-
-    /* AVRCP 1.6: Cover Art (Table 8.2 bit 8, TG only) */
-    if ((peer_rc_version >= AVRC_REV_1_6) &&
-            (service_uuid == UUID_SERVCLASS_AV_REM_CTRL_TARGET) &&
-            (categories & AVRC_SUPF_TG_COVER_ART)) {
-        peer_features |= BTA_AV_FEAT_COVER_ART;
     }
 
     if (rc_features) {
         *rc_features = categories;
     }
 
-    APPL_TRACE_DEBUG("peer_features:x%x, rc:x%x ver:x%x", peer_features, categories, peer_rc_version);
+    APPL_TRACE_DEBUG("peer_features:x%x, rc:x%x", peer_features, categories);
     return peer_features;
 }
 
@@ -1761,24 +1644,13 @@ void bta_av_rc_disc_done(tBTA_AV_DATA *p_data)
     tBTA_AV_FEAT        peer_features;  /* peer features mask */
     UINT16              peer_ct_features;  /* peer features mask as controller */
     UINT16              peer_tg_features;  /* peer features mask as target */
-    UINT8               pending_disc;
 #if BTA_AV_CA_INCLUDED
     UINT16              obex_l2cap_psm = 0; /* target obex l2cap psm */
 #endif
     UNUSED(p_data);
 
-    pending_disc = p_cb->pending_disc;
-
-    APPL_TRACE_DEBUG("bta_av_rc_disc_done disc:x%x pending:x%x", p_cb->disc, pending_disc);
-    p_cb->pending_disc = 0;
-    if (pending_disc && bta_av_rc_disc_peer_gone(pending_disc)) {
-        APPL_TRACE_DEBUG("drop stale pending rc_disc 0x%x", pending_disc);
-        pending_disc = 0;
-    }
+    APPL_TRACE_DEBUG("bta_av_rc_disc_done disc:x%x", p_cb->disc);
     if (!p_cb->disc) {
-        if (pending_disc) {
-            bta_av_rc_disc(pending_disc);
-        }
         return;
     }
 
@@ -1794,9 +1666,6 @@ void bta_av_rc_disc_done(tBTA_AV_DATA *p_data)
             rc_handle = p_scb->rc_handle;
         } else {
             p_cb->disc = 0;
-            if (pending_disc) {
-                bta_av_rc_disc(pending_disc);
-            }
             return;
         }
     }
@@ -1808,14 +1677,10 @@ void bta_av_rc_disc_done(tBTA_AV_DATA *p_data)
 #if BTA_AV_CA_INCLUDED
     if (peer_features & BTA_AV_FEAT_COVER_ART) {
         obex_l2cap_psm = bta_av_extra_tg_cover_art_l2cap_psm();
-        APPL_TRACE_DEBUG("cover art l2cap psm 0x%x", obex_l2cap_psm);
     }
 #endif
     p_cb->disc = 0;
-    if (p_cb->p_disc_db) {
-        SDP_CancelServiceSearch(p_cb->p_disc_db);
-        utl_freebuf((void **) &p_cb->p_disc_db);
-    }
+    utl_freebuf((void **) &p_cb->p_disc_db);
 
     APPL_TRACE_DEBUG("peer_features 0x%x, local features 0x%x", peer_features, p_cb->features);
 
@@ -1837,16 +1702,13 @@ void bta_av_rc_disc_done(tBTA_AV_DATA *p_data)
 #endif
                     } else {
                         /* cannot create valid rc_handle for current device. report failure */
-                        APPL_TRACE_WARNING("%s: no link resources available", __func__);
+                        APPL_TRACE_ERROR("%s: no link resources available", __func__);
                         p_scb->use_rc = FALSE;
-                        rc_open.rc_handle = BTA_AV_RC_HANDLE_NONE;
                         bdcpy(rc_open.peer_addr, p_scb->peer_addr);
                         rc_open.peer_features = 0;
-                        rc_open.peer_ct_features = 0;
-                        rc_open.peer_tg_features = 0;
                         rc_open.sdp_disc_done = FALSE;
                         rc_open.status = BTA_AV_FAIL_SDP;
-                        bta_av_safe_cback(BTA_AV_RC_OPEN_EVT, (tBTA_AV *) &rc_open);
+                        (*p_cb->p_cback)(BTA_AV_RC_OPEN_EVT, (tBTA_AV *) &rc_open);
                     }
                 }
 #if (BT_USE_TRACES == TRUE || BT_TRACE_APPL == TRUE)
@@ -1857,14 +1719,11 @@ void bta_av_rc_disc_done(tBTA_AV_DATA *p_data)
             } else if (p_scb->use_rc) {
                 /* can not find AVRC on peer device. report failure */
                 p_scb->use_rc = FALSE;
-                rc_open.rc_handle = BTA_AV_RC_HANDLE_NONE;
                 bdcpy(rc_open.peer_addr, p_scb->peer_addr);
                 rc_open.peer_features = 0;
-                rc_open.peer_ct_features = 0;
-                rc_open.peer_tg_features = 0;
                 rc_open.sdp_disc_done = FALSE;
                 rc_open.status = BTA_AV_FAIL_SDP;
-                bta_av_safe_cback(BTA_AV_RC_OPEN_EVT, (tBTA_AV *) &rc_open);
+                (*p_cb->p_cback)(BTA_AV_RC_OPEN_EVT, (tBTA_AV *) &rc_open);
             }
         }
     } else {
@@ -1878,11 +1737,7 @@ void bta_av_rc_disc_done(tBTA_AV_DATA *p_data)
         rc_feat.peer_features = peer_features;
         rc_feat.peer_ct_features = peer_ct_features;
         rc_feat.peer_tg_features = peer_tg_features;
-        bta_av_safe_cback(BTA_AV_RC_FEAT_EVT, (tBTA_AV *) &rc_feat);
-    }
-
-    if (pending_disc) {
-        bta_av_rc_disc(pending_disc);
+        (*p_cb->p_cback)(BTA_AV_RC_FEAT_EVT, (tBTA_AV *) &rc_feat);
     }
 }
 
@@ -1923,8 +1778,6 @@ void bta_av_rc_closed(tBTA_AV_DATA *p_data)
             bta_av_ca_reset(p_rcb);
 #endif
             APPL_TRACE_DEBUG("       shdl:%d, lidx:%d", p_rcb->shdl, p_rcb->lidx);
-            bta_av_rc_disc_clear_pending_stream(p_rcb->shdl);
-            bta_av_rc_disc_clear_pending_rc(p_rcb->handle);
             if (p_rcb->shdl) {
                 if ((p_rcb->shdl - 1) < BTA_AV_NUM_STRS) {
                     p_scb = bta_av_cb.p_scb[p_rcb->shdl - 1];
@@ -1979,111 +1832,7 @@ void bta_av_rc_closed(tBTA_AV_DATA *p_data)
         rc_close.rc_handle = p_msg->handle;
         bdcpy(rc_close.peer_addr, p_msg->peer_addr);
     }
-    bta_av_safe_cback(BTA_AV_RC_CLOSE_EVT, (tBTA_AV *) &rc_close);
-}
-
-/*******************************************************************************
-**
-** Function         bta_av_rc_disc_same_stream
-**
-** Description      TRUE when both tokens name the same A2DP stream.
-**                  open_rc() passes hdi+1. rc_opened() passes hndl, which is
-**                  (hdi+1)|BTA_AV_CHNL_AUDIO. A token with both channel bits
-**                  set is an RC handle, not a stream index.
-**
-** Returns          TRUE if a and b select the same stream.
-**
-*******************************************************************************/
-static BOOLEAN bta_av_rc_disc_same_stream(UINT8 a, UINT8 b)
-{
-    UINT8 idx_a;
-    UINT8 idx_b;
-
-    if (a == 0 || b == 0) {
-        return FALSE;
-    }
-    if (a == b) {
-        return TRUE;
-    }
-    if (((a & BTA_AV_CHNL_MSK) == BTA_AV_CHNL_MSK) ||
-            ((b & BTA_AV_CHNL_MSK) == BTA_AV_CHNL_MSK)) {
-        return FALSE;
-    }
-    idx_a = a & BTA_AV_HNDL_MSK;
-    idx_b = b & BTA_AV_HNDL_MSK;
-    return (idx_a != 0) && (idx_a == idx_b);
-}
-
-/*******************************************************************************
-**
-** Function         bta_av_rc_disc_clear_pending_stream
-**
-** Description      Drop a queued AVRCP SDP when its A2DP stream goes away.
-**
-*******************************************************************************/
-static void bta_av_rc_disc_clear_pending_stream(UINT8 stream)
-{
-    if (bta_av_rc_disc_same_stream(bta_av_cb.pending_disc, stream)) {
-        APPL_TRACE_DEBUG("clear pending rc_disc 0x%x for stream 0x%x",
-                         bta_av_cb.pending_disc, stream);
-        bta_av_cb.pending_disc = 0;
-    }
-}
-
-/*******************************************************************************
-**
-** Function         bta_av_rc_disc_clear_pending_rc
-**
-** Description      Drop a queued RC-only SDP. Its token is the AVCT handle
-**                  with both channel bits set, so it is not a stream index.
-**
-*******************************************************************************/
-static void bta_av_rc_disc_clear_pending_rc(UINT8 rc_handle)
-{
-    UINT8 token;
-
-    if (rc_handle == BTA_AV_RC_HANDLE_NONE) {
-        return;
-    }
-    token = (UINT8)(rc_handle | BTA_AV_CHNL_MSK);
-    if (bta_av_cb.pending_disc == token) {
-        APPL_TRACE_DEBUG("clear pending rc_disc 0x%x for rc %d", token, rc_handle);
-        bta_av_cb.pending_disc = 0;
-    }
-}
-
-/*******************************************************************************
-**
-** Function         bta_av_rc_disc_peer_gone
-**
-** Description      TRUE when the token no longer names a connected peer.
-**                  A closed stream keeps its SCB, but its address is cleared.
-**
-*******************************************************************************/
-static BOOLEAN bta_av_rc_disc_peer_gone(UINT8 disc)
-{
-    tBTA_AV_CB *p_cb = &bta_av_cb;
-    UINT8 hdi;
-    UINT8 rc_handle;
-    tBTA_AV_SCB *p_scb;
-    UINT8 *p_addr = NULL;
-
-    if ((disc & BTA_AV_CHNL_MSK) == BTA_AV_CHNL_MSK) {
-        rc_handle = disc & (UINT8)(~BTA_AV_CHNL_MSK);
-        if (rc_handle < BTA_AV_NUM_RCB && p_cb->rcb[rc_handle].lidx > 0 &&
-                p_cb->rcb[rc_handle].lidx <= (BTA_AV_NUM_LINKS + 1)) {
-            p_addr = p_cb->lcb[p_cb->rcb[rc_handle].lidx - 1].addr;
-        }
-    } else {
-        hdi = disc & BTA_AV_HNDL_MSK;
-        if (hdi > 0 && hdi <= BTA_AV_NUM_STRS) {
-            p_scb = p_cb->p_scb[hdi - 1];
-            if (p_scb) {
-                p_addr = p_scb->peer_addr;
-            }
-        }
-    }
-    return (p_addr == NULL || bdcmp(p_addr, bd_addr_null) == 0);
+    (*p_cb->p_cback)(BTA_AV_RC_CLOSE_EVT, (tBTA_AV *) &rc_close);
 }
 
 /*******************************************************************************
@@ -2110,53 +1859,24 @@ void bta_av_rc_disc(UINT8 disc)
     UINT8       rc_handle;
 
     APPL_TRACE_DEBUG("bta_av_rc_disc 0x%x, %d", disc, bta_av_cb.disc);
-    /* Stream and RC events can still call in while deregister is in progress.
-     * Do not queue a search or allocate p_disc_db after disable has started. */
-    if (disc == 0 || p_cb->disabling) {
-        return;
-    }
-    if (bta_av_cb.disc != 0) {
-        /* One search is running and one slot waits for the other stream.
-         * A second token for the stream already in disc or pending_disc must
-         * not take that slot, or the other phone's SDP is dropped. */
-        if (bta_av_rc_disc_same_stream(p_cb->disc, disc) ||
-                bta_av_rc_disc_same_stream(p_cb->pending_disc, disc)) {
-            APPL_TRACE_DEBUG("rc_disc busy, same stream 0x%x disc 0x%x pending 0x%x",
-                             disc, p_cb->disc, p_cb->pending_disc);
-        } else if (p_cb->pending_disc == 0) {
-            p_cb->pending_disc = disc;
-            APPL_TRACE_DEBUG("rc_disc busy, pending 0x%x", disc);
-        } else {
-            APPL_TRACE_WARNING("rc_disc busy, drop 0x%x disc 0x%x pending 0x%x",
-                               disc, p_cb->disc, p_cb->pending_disc);
-        }
+    if ((bta_av_cb.disc != 0) || (disc == 0)) {
         return;
     }
 
     if ((disc & BTA_AV_CHNL_MSK) == BTA_AV_CHNL_MSK) {
         /* this is the rc handle/index to tBTA_AV_RCB */
         rc_handle = disc & (~BTA_AV_CHNL_MSK);
-        if (rc_handle < BTA_AV_NUM_RCB && p_cb->rcb[rc_handle].lidx > 0 &&
-            p_cb->rcb[rc_handle].lidx <= (BTA_AV_NUM_LINKS + 1)) {
+        if (p_cb->rcb[rc_handle].lidx) {
             p_addr = p_cb->lcb[p_cb->rcb[rc_handle].lidx - 1].addr;
         }
     } else {
-        hdi = (disc & BTA_AV_HNDL_MSK);
-        if (hdi > 0 && (hdi - 1) < BTA_AV_NUM_STRS) {
-            p_scb = p_cb->p_scb[hdi - 1];
-        } else {
-            p_scb = NULL;
-        }
+        hdi = (disc & BTA_AV_HNDL_MSK) - 1;
+        p_scb = p_cb->p_scb[hdi];
 
         if (p_scb) {
             APPL_TRACE_DEBUG("rc_handle %d", p_scb->rc_handle);
             p_addr = p_scb->peer_addr;
         }
-    }
-
-    if (p_addr && bdcmp(p_addr, bd_addr_null) == 0) {
-        APPL_TRACE_DEBUG("rc_disc 0x%x peer gone", disc);
-        p_addr = NULL;
     }
 
     if (p_addr) {
@@ -2265,18 +1985,8 @@ void bta_av_dereg_comp(tBTA_AV_DATA *p_data)
 #endif
 
         if (p_cb->disabling) {
-            tBTA_AV_CBACK *p_cback = p_cb->p_cback;
-
-            bta_sys_deregister(BTA_ID_AV);
             p_cb->disabling     = FALSE;
-            p_cb->features      = 0;
-            /* detach the upper layer before notifying it: BTA_AV_DISABLE_EVT is the
-             * last event, after which the upper layer may free its control block */
-            p_cb->p_cback       = NULL;
-            if (p_cback) {
-                /* No payload. bte_av_callback forwards NULL with length 0. */
-                p_cback(BTA_AV_DISABLE_EVT, NULL);
-            }
+            bta_av_cb.features  = 0;
         }
 
         /* Clear the Capturing/Rendering service class bit */

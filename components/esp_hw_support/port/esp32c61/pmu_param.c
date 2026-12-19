@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2024-2025 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -13,6 +13,7 @@
 #include "soc/pmu_icg_mapping.h"
 #include "esp_private/esp_pmu.h"
 
+#include "hal/efuse_ll.h"
 #include "hal/efuse_hal.h"
 #include "esp_hw_log.h"
 #include "soc/clk_tree_defs.h"
@@ -51,7 +52,7 @@ ESP_HW_LOG_ATTR_TAG(TAG, "pmu_param");
         .mem_dslp      = 0, \
         .mem_pd_en     = 0, \
         .wifi_pd_en    = 0, \
-        .cpu_pd_en     = 0, \
+        .cpu_pd_en     = 1, \
         .aon_pd_en     = 0, \
         .top_pd_en     = 0  \
     }, \
@@ -426,7 +427,7 @@ uint32_t get_act_hp_dbias(void)
     uint32_t blk_version = efuse_hal_blk_version();
     uint32_t hp_cali_dbias_efuse = 0;
     if (blk_version >= 1) {
-        hp_cali_dbias_efuse = pmu_ll_get_active_hp_dbias();
+        hp_cali_dbias_efuse = efuse_ll_get_active_hp_dbias();
     }
 
     if (hp_cali_dbias_efuse > 0) {
@@ -449,7 +450,7 @@ uint32_t get_act_lp_dbias(void)
     uint32_t blk_version = efuse_hal_blk_version();
     uint32_t lp_cali_dbias_efuse = 0;
     if (blk_version >= 1) {
-        lp_cali_dbias_efuse = pmu_ll_get_active_lp_dbias();
+        lp_cali_dbias_efuse = efuse_ll_get_active_lp_dbias();
     }
 
     if (lp_cali_dbias_efuse > 0) {

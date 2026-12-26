@@ -1,11 +1,9 @@
 /*
- * SPDX-FileCopyrightText: 2017-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2017-2024 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#include <stdint.h>
-#include <inttypes.h>
 #include <string.h>
 #include <stdbool.h>
 #include "esp_log.h"
@@ -13,9 +11,6 @@
 #include "esp_hid_common.h"
 #if (CONFIG_GATTS_ENABLE || CONFIG_GATTC_ENABLE)
 #include "esp_gatt_defs.h"
-#endif
-#if CONFIG_BT_NIMBLE_ENABLED
-#include "host/ble_hs.h"
 #endif
 static const char *TAG = "hid_parser";
 
@@ -48,17 +43,16 @@ typedef struct {
 
 typedef enum {
     PARSE_WAIT_USAGE_PAGE, PARSE_WAIT_USAGE, PARSE_WAIT_COLLECTION_APPLICATION, PARSE_WAIT_END_COLLECTION
-} parse_step_t;
+} s_parse_step_t;
 
-typedef struct {
-    parse_step_t parse_step;
-    uint8_t collection_depth;
-    hid_report_params_t report_params;
-    uint16_t report_size;
-    uint16_t report_count;
-    bool new_map;
-    temp_hid_report_map_t *temp_map;
-} hid_parse_ctx_t;
+static s_parse_step_t s_parse_step = PARSE_WAIT_USAGE_PAGE;
+static uint8_t s_collection_depth = 0;
+static hid_report_params_t s_report_params = {0,};
+static uint16_t s_report_size = 0;
+static uint16_t s_report_count = 0;
+
+static bool s_new_map = false;
+static temp_hid_report_map_t *s_temp_hid_report_map;
 
 static int add_report(temp_hid_report_map_t *map, esp_hid_report_item_t *item)
 {
@@ -71,29 +65,16 @@ static int add_report(temp_hid_report_map_t *map, esp_hid_report_item_t *item)
     return 0;
 }
 
-static int add_report_len_bits_to(uint16_t *len_bits, uint16_t size, uint16_t count)
+static int handle_report(hid_report_params_t *report, bool first)
 {
-    uint32_t add = (uint32_t)size * (uint32_t)count;
-    uint32_t new_len = (uint32_t)(*len_bits) + add;
-
-    if (new_len > UINT16_MAX) {
-        ESP_LOGE(TAG, "report length overflow: %u + %u * %u", *len_bits, size, count);
-        return -1;
-    }
-    *len_bits = (uint16_t)new_len;
-    return 0;
-}
-
-static int handle_report(hid_parse_ctx_t *ctx, hid_report_params_t *report, bool first)
-{
-    if (ctx->temp_map == NULL) {
-        ctx->temp_map = (temp_hid_report_map_t *)calloc(1, sizeof(temp_hid_report_map_t));
-        if (ctx->temp_map == NULL) {
+    if (s_temp_hid_report_map == NULL) {
+        s_temp_hid_report_map = (temp_hid_report_map_t *)calloc(1, sizeof(temp_hid_report_map_t));
+        if (s_temp_hid_report_map == NULL) {
             ESP_LOGE(TAG, "malloc failed");
             return -1;
         }
     }
-    temp_hid_report_map_t *map = ctx->temp_map;
+    temp_hid_report_map_t *map = s_temp_hid_report_map;
     if (first) {
         memset(map, 0, sizeof(temp_hid_report_map_t));
     }
@@ -236,135 +217,116 @@ static int parse_cmd(const uint8_t *data, size_t len, size_t index, hid_report_c
     return cmd->len + 1;
 }
 
-static int handle_cmd(hid_parse_ctx_t *ctx, hid_report_cmd_t *cmd)
+static int handle_cmd(hid_report_cmd_t *cmd)
 {
-    switch (ctx->parse_step) {
+    switch (s_parse_step) {
     case PARSE_WAIT_USAGE_PAGE: {
         if (cmd->cmd != HID_RM_USAGE_PAGE) {
             ESP_LOGE(TAG, "expected USAGE_PAGE, but got 0x%02x", cmd->cmd);
             return -1;
         }
-        ctx->report_size = 0;
-        ctx->report_count = 0;
-        memset(&ctx->report_params, 0, sizeof(hid_report_params_t));
-        ctx->report_params.usage_page = cmd->value;
-        ctx->parse_step = PARSE_WAIT_USAGE;
+        s_report_size = 0;
+        s_report_count = 0;
+        memset(&s_report_params, 0, sizeof(hid_report_params_t));
+        s_report_params.usage_page = cmd->value;
+        s_parse_step = PARSE_WAIT_USAGE;
         break;
     }
     case PARSE_WAIT_USAGE: {
         if (cmd->cmd != HID_RM_USAGE) {
             ESP_LOGE(TAG, "expected USAGE, but got 0x%02x", cmd->cmd);
-            ctx->parse_step = PARSE_WAIT_USAGE_PAGE;
+            s_parse_step = PARSE_WAIT_USAGE_PAGE;
             return -1;
         }
-        ctx->report_params.usage = cmd->value;
-        ctx->parse_step = PARSE_WAIT_COLLECTION_APPLICATION;
+        s_report_params.usage = cmd->value;
+        s_parse_step = PARSE_WAIT_COLLECTION_APPLICATION;
         break;
     }
     case PARSE_WAIT_COLLECTION_APPLICATION: {
         if (cmd->cmd != HID_RM_COLLECTION) {
             ESP_LOGE(TAG, "expected COLLECTION, but got 0x%02x", cmd->cmd);
-            ctx->parse_step = PARSE_WAIT_USAGE_PAGE;
+            s_parse_step = PARSE_WAIT_USAGE_PAGE;
             return -1;
         }
         if (cmd->value != 1) {
             ESP_LOGE(TAG, "expected APPLICATION, but got 0x%02x", cmd->value);
-            ctx->parse_step = PARSE_WAIT_USAGE_PAGE;
+            s_parse_step = PARSE_WAIT_USAGE_PAGE;
             return -1;
         }
-        ctx->report_params.report_id = 0;
-        ctx->collection_depth = 1;
-        ctx->parse_step = PARSE_WAIT_END_COLLECTION;
+        s_report_params.report_id = 0;
+        s_collection_depth = 1;
+        s_parse_step = PARSE_WAIT_END_COLLECTION;
         break;
     }
     case PARSE_WAIT_END_COLLECTION: {
         if (cmd->cmd == HID_RM_REPORT_ID) {
-            if (ctx->report_params.report_id && ctx->report_params.report_id != cmd->value) {
+            if (s_report_params.report_id && s_report_params.report_id != cmd->value) {
                 //report id changed mid collection
-                if (ctx->report_params.input_len & 0x7) {
-                    ESP_LOGE(TAG, "ERROR: INPUT report does not amount to full bytes! %d (%d)", ctx->report_params.input_len, ctx->report_params.input_len & 0x7);
-                } else if (ctx->report_params.output_len & 0x7) {
-                    ESP_LOGE(TAG, "ERROR: OUTPUT report does not amount to full bytes! %d (%d)", ctx->report_params.output_len, ctx->report_params.output_len & 0x7);
-                } else if (ctx->report_params.feature_len & 0x7) {
-                    ESP_LOGE(TAG, "ERROR: FEATURE report does not amount to full bytes! %d (%d)", ctx->report_params.feature_len, ctx->report_params.feature_len & 0x7);
+                if (s_report_params.input_len & 0x7) {
+                    ESP_LOGE(TAG, "ERROR: INPUT report does not amount to full bytes! %d (%d)", s_report_params.input_len, s_report_params.input_len & 0x7);
+                } else if (s_report_params.output_len & 0x7) {
+                    ESP_LOGE(TAG, "ERROR: OUTPUT report does not amount to full bytes! %d (%d)", s_report_params.output_len, s_report_params.output_len & 0x7);
+                } else if (s_report_params.feature_len & 0x7) {
+                    ESP_LOGE(TAG, "ERROR: FEATURE report does not amount to full bytes! %d (%d)", s_report_params.feature_len, s_report_params.feature_len & 0x7);
                 } else {
                     //SUCCESS!!!
-                    int res = handle_report(ctx, &ctx->report_params, ctx->new_map);
+                    int res = handle_report(&s_report_params, s_new_map);
                     if (res != 0) {
-                        ctx->parse_step = PARSE_WAIT_USAGE_PAGE;
+                        s_parse_step = PARSE_WAIT_USAGE_PAGE;
                         return -1;
                     }
-                    ctx->new_map = false;
+                    s_new_map = false;
 
-                    ctx->report_params.input_len = 0;
-                    ctx->report_params.output_len = 0;
-                    ctx->report_params.feature_len = 0;
-                    ctx->report_params.usage = ctx->report_params.inner_usage;
-                    ctx->report_params.usage_page = ctx->report_params.inner_usage_page;
+                    s_report_params.input_len = 0;
+                    s_report_params.output_len = 0;
+                    s_report_params.feature_len = 0;
+                    s_report_params.usage = s_report_params.inner_usage;
+                    s_report_params.usage_page = s_report_params.inner_usage_page;
                 }
             }
-            ctx->report_params.report_id = cmd->value;
+            s_report_params.report_id = cmd->value;
         } else if (cmd->cmd == HID_RM_USAGE_PAGE) {
-            ctx->report_params.inner_usage_page = cmd->value;
+            s_report_params.inner_usage_page = cmd->value;
         } else if (cmd->cmd == HID_RM_USAGE) {
-            ctx->report_params.inner_usage = cmd->value;
+            s_report_params.inner_usage = cmd->value;
         } else if (cmd->cmd == HID_RM_REPORT_SIZE) {
-            if (cmd->value > UINT16_MAX) {
-                ESP_LOGE(TAG, "REPORT_SIZE too large: %" PRIu32, cmd->value);
-                ctx->parse_step = PARSE_WAIT_USAGE_PAGE;
-                return -1;
-            }
-            ctx->report_size = (uint16_t)cmd->value;
+            s_report_size = cmd->value;
         } else if (cmd->cmd == HID_RM_REPORT_COUNT) {
-            if (cmd->value > UINT16_MAX) {
-                ESP_LOGE(TAG, "REPORT_COUNT too large: %" PRIu32, cmd->value);
-                ctx->parse_step = PARSE_WAIT_USAGE_PAGE;
-                return -1;
-            }
-            ctx->report_count = (uint16_t)cmd->value;
+            s_report_count = cmd->value;
         } else if (cmd->cmd == HID_RM_INPUT) {
-            if (add_report_len_bits_to(&ctx->report_params.input_len, ctx->report_size, ctx->report_count) != 0) {
-                ctx->parse_step = PARSE_WAIT_USAGE_PAGE;
-                return -1;
-            }
+            s_report_params.input_len += (s_report_size * s_report_count);
         } else if (cmd->cmd == HID_RM_OUTPUT) {
-            if (add_report_len_bits_to(&ctx->report_params.output_len, ctx->report_size, ctx->report_count) != 0) {
-                ctx->parse_step = PARSE_WAIT_USAGE_PAGE;
-                return -1;
-            }
+            s_report_params.output_len += (s_report_size * s_report_count);
         } else if (cmd->cmd == HID_RM_FEATURE) {
-            if (add_report_len_bits_to(&ctx->report_params.feature_len, ctx->report_size, ctx->report_count) != 0) {
-                ctx->parse_step = PARSE_WAIT_USAGE_PAGE;
-                return -1;
-            }
+            s_report_params.feature_len += (s_report_size * s_report_count);
         } else if (cmd->cmd == HID_RM_COLLECTION) {
-            ctx->collection_depth += 1;
+            s_collection_depth += 1;
         } else if (cmd->cmd == HID_RM_END_COLLECTION) {
-            ctx->collection_depth -= 1;
-            if (ctx->collection_depth == 0) {
-                if (ctx->report_params.input_len & 0x7) {
-                    ESP_LOGE(TAG, "ERROR: INPUT report does not amount to full bytes! %d (%d)", ctx->report_params.input_len, ctx->report_params.input_len & 0x7);
-                } else if (ctx->report_params.output_len & 0x7) {
-                    ESP_LOGE(TAG, "ERROR: OUTPUT report does not amount to full bytes! %d (%d)", ctx->report_params.output_len, ctx->report_params.output_len & 0x7);
-                } else if (ctx->report_params.feature_len & 0x7) {
-                    ESP_LOGE(TAG, "ERROR: FEATURE report does not amount to full bytes! %d (%d)", ctx->report_params.feature_len, ctx->report_params.feature_len & 0x7);
+            s_collection_depth -= 1;
+            if (s_collection_depth == 0) {
+                if (s_report_params.input_len & 0x7) {
+                    ESP_LOGE(TAG, "ERROR: INPUT report does not amount to full bytes! %d (%d)", s_report_params.input_len, s_report_params.input_len & 0x7);
+                } else if (s_report_params.output_len & 0x7) {
+                    ESP_LOGE(TAG, "ERROR: OUTPUT report does not amount to full bytes! %d (%d)", s_report_params.output_len, s_report_params.output_len & 0x7);
+                } else if (s_report_params.feature_len & 0x7) {
+                    ESP_LOGE(TAG, "ERROR: FEATURE report does not amount to full bytes! %d (%d)", s_report_params.feature_len, s_report_params.feature_len & 0x7);
                 } else {
                     //SUCCESS!!!
-                    int res = handle_report(ctx, &ctx->report_params, ctx->new_map);
+                    int res = handle_report(&s_report_params, s_new_map);
                     if (res != 0) {
-                        ctx->parse_step = PARSE_WAIT_USAGE_PAGE;
+                        s_parse_step = PARSE_WAIT_USAGE_PAGE;
                         return -1;
                     }
-                    ctx->new_map = false;
+                    s_new_map = false;
                 }
-                ctx->parse_step = PARSE_WAIT_USAGE_PAGE;
+                s_parse_step = PARSE_WAIT_USAGE_PAGE;
             }
         }
 
         break;
     }
     default:
-        ctx->parse_step = PARSE_WAIT_USAGE_PAGE;
+        s_parse_step = PARSE_WAIT_USAGE_PAGE;
         break;
     }
     return 0;
@@ -374,45 +336,39 @@ esp_hid_report_map_t *esp_hid_parse_report_map(const uint8_t *hid_rm, size_t hid
 {
     size_t index = 0;
     int res;
-    hid_parse_ctx_t ctx = {
-        .parse_step = PARSE_WAIT_USAGE_PAGE,
-        .new_map = true,
-    };
+    s_new_map = true;
 
     while (index < hid_rm_len) {
         hid_report_cmd_t *cmd;
         res = parse_cmd(hid_rm, hid_rm_len, index, &cmd);
         if (res < 0) {
             ESP_LOGE(TAG, "Failed parsing the descriptor at index: %u", index);
-            free(ctx.temp_map);
             return NULL;
         }
         index += res;
-        res = handle_cmd(&ctx, cmd);
+        res = handle_cmd(cmd);
         free(cmd);
         if (res != 0) {
-            free(ctx.temp_map);
             return NULL;
         }
-    }
-
-    temp_hid_report_map_t *map = ctx.temp_map;
-    if (map == NULL) {
-        return NULL;
     }
 
     esp_hid_report_map_t *out = (esp_hid_report_map_t *)calloc(1, sizeof(esp_hid_report_map_t));
     if (out == NULL) {
         ESP_LOGE(TAG, "hid_report_map malloc failed");
-        free(ctx.temp_map);
+        free(s_temp_hid_report_map);
+        s_temp_hid_report_map = NULL;
         return NULL;
     }
+
+    temp_hid_report_map_t *map = s_temp_hid_report_map;
 
     esp_hid_report_item_t *reports = (esp_hid_report_item_t *)calloc(1, map->reports_len * sizeof(esp_hid_report_item_t));
     if (reports == NULL) {
         ESP_LOGE(TAG, "hid_report_items malloc failed! %u maps", map->reports_len);
         free(out);
-        free(ctx.temp_map);
+        free(s_temp_hid_report_map);
+        s_temp_hid_report_map = NULL;
         return NULL;
     }
 
@@ -438,7 +394,8 @@ esp_hid_report_map_t *esp_hid_parse_report_map(const uint8_t *hid_rm, size_t hid
     out->reports_len = map->reports_len;
     memcpy(reports, map->reports, map->reports_len * sizeof(esp_hid_report_item_t));
     out->reports = reports;
-    free(ctx.temp_map);
+    free(s_temp_hid_report_map);
+    s_temp_hid_report_map = NULL;
 
     return out;
 }
@@ -530,57 +487,22 @@ void esp_hid_cod_minor_print(uint8_t cod_min, FILE *fp)
     }
 }
 
-/* Core HCI disconnect statuses (Vol 1 Part F). Shared by Bluedroid GATT
- * conn reasons and NimBLE BLE_HS_HCI_ERR(hci_status).
- */
-static const char *ble_hci_disconn_reason_str(int hci_reason)
-{
-    switch (hci_reason) {
-    case 0x05: return "AUTH_FAIL";
-    case 0x06: return "PINKEY_MISSING";
-    case 0x08: return "TIMEOUT";
-    case 0x13: return "TERMINATE_PEER_USER";
-    case 0x14: return "TERMINATE_PEER_RESOURCES";
-    case 0x15: return "TERMINATE_PEER_POWER_OFF";
-    case 0x16: return "TERMINATE_LOCAL_HOST";
-    case 0x1f: return "UNSPECIFIED";
-    case 0x22: return "LMP_TIMEOUT";
-    case 0x28: return "INSTANT_PASSED";
-    case 0x3b: return "UNACCEPTABLE_CONN_PARAMS";
-    case 0x3d: return "MIC_FAILURE";
-    case 0x3e: return "FAIL_ESTABLISH";
-    default: return NULL;
-    }
-}
-
 const char *esp_hid_disconnect_reason_str(esp_hid_transport_t transport, int reason)
 {
-    const char *str;
-
-    if (transport != ESP_HID_TRANSPORT_BLE) {
-        return s_unknown_str;
-    }
-
-#if CONFIG_BT_NIMBLE_ENABLED
-    /* NimBLE GAP posts BLE_HS_HCI_ERR(hci) = 0x200 + hci. Do not fall through:
-     * HCI 0x01 would collide with Bluedroid ESP_GATT_CONN_L2C_FAILURE.
-     */
-    if (reason > BLE_HS_ERR_HCI_BASE && reason < BLE_HS_ERR_L2C_BASE) {
-        str = ble_hci_disconn_reason_str(reason - BLE_HS_ERR_HCI_BASE);
-        return str ? str : s_unknown_str;
-    }
-#endif
-
+    if (transport == ESP_HID_TRANSPORT_BLE) {
 #if (CONFIG_GATTS_ENABLE || CONFIG_GATTC_ENABLE)
-    switch ((esp_gatt_conn_reason_t)reason) {
-    case ESP_GATT_CONN_L2C_FAILURE: return "L2C_FAILURE";
-    case ESP_GATT_CONN_CONN_CANCEL: return "CONN_CANCEL";
-    case ESP_GATT_CONN_NONE: return "NONE";
-    default:
-        break;
-    }
+        switch ((esp_gatt_conn_reason_t)reason) {
+        case ESP_GATT_CONN_L2C_FAILURE: return "L2C_FAILURE";
+        case ESP_GATT_CONN_TIMEOUT: return "TIMEOUT";
+        case ESP_GATT_CONN_TERMINATE_PEER_USER: return "TERMINATE_PEER_USER";
+        case ESP_GATT_CONN_TERMINATE_LOCAL_HOST: return "TERMINATE_LOCAL_HOST";
+        case ESP_GATT_CONN_LMP_TIMEOUT: return "LMP_TIMEOUT";
+        case ESP_GATT_CONN_FAIL_ESTABLISH: return "FAIL_ESTABLISH";
+        case ESP_GATT_CONN_CONN_CANCEL: return "CONN_CANCEL";
+        case ESP_GATT_CONN_NONE: return "NONE";
+        default: break;
+        }
 #endif /* CONFIG_GATTS_ENABLE || CONFIG_GATTC_ENABLE */
-
-    str = ble_hci_disconn_reason_str(reason);
-    return str ? str : s_unknown_str;
+    }
+    return s_unknown_str;
 }

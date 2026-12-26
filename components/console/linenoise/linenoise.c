@@ -121,15 +121,12 @@
 #include <sys/types.h>
 #include <sys/fcntl.h>
 #include <sys/time.h>
-#include <time.h>
 #include <sys/param.h>
 #include <assert.h>
 #include "linenoise.h"
-#if !CONFIG_IDF_TARGET_LINUX
 #if CONFIG_LIBC_PICOLIBC
 #include <stdio-bufio.h>
 #endif
-#endif // !CONFIG_IDF_TARGET_LINUX
 
 #if CONFIG_LIBC_PICOLIBC && !CONFIG_LIBC_PICOLIBC_NEWLIB_COMPATIBILITY
 __thread FILE *linenoise_stdin;
@@ -141,7 +138,6 @@ __thread FILE *linenoise_stdout;
 #define LINENOISE_MINIMAL_MAX_LINE 64
 #define LINENOISE_COMMAND_MAX_LEN 32
 #define LINENOISE_PASTE_KEY_DELAY 30 /* Delay, in milliseconds, between two characters being pasted from clipboard */
-#define LINENOISE_DEFAULT_COLS 80 /* Minimum sensible terminal width; used as fallback */
 
 static linenoiseCompletionCallback *completionCallback = NULL;
 static linenoiseHintsCallback *hintsCallback = NULL;
@@ -267,16 +263,6 @@ __attribute__((weak)) void linenoiseSetReadCharacteristics(void)
     linenoiseSetReadFunction(read);
 }
 
-/* Milliseconds elapsed since `start` on the monotonic clock. Timeout loops use
- * this instead of adding up their sleep durations, because usleep() may sleep
- * longer than asked (e.g. rounded up to whole FreeRTOS ticks). */
-static int64_t elapsedMs(const struct timespec *start) {
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    return (int64_t)(now.tv_sec - start->tv_sec) * 1000 +
-           (now.tv_nsec - start->tv_nsec) / 1000000;
-}
-
 /* Use the ESC [6n escape sequence to query the horizontal cursor position
  * and return it. On error -1 is returned, on success the position of the
  * cursor. */
@@ -285,7 +271,6 @@ static int getCursorPosition(void) {
     int cols = 0;
     int rows = 0;
     int i = 0;
-    bool received_response = false;
     const int out_fd = fileno(stdout);
     const int in_fd = fileno(stdin);
     /* The following ANSI escape sequence is used to get from the TTY the
@@ -303,30 +288,18 @@ static int getCursorPosition(void) {
     /* For USB CDC, it is required to flush the output. */
     flushWrite();
 
-    int old_flags = fcntl(in_fd, F_GETFL);
-    if (old_flags == -1 || fcntl(in_fd, F_SETFL, old_flags | O_NONBLOCK) == -1) {
-        return -1;
-    }
-
     /* The other end will send its response which format is ESC [ rows ; cols R
      * We don't know exactly how many bytes we have to read, thus, perform a
      * read for each byte.
      * Stop right before the last character of the buffer, to be able to NULL
      * terminate it. */
-    const int timeout_ms = 500;
-    const int retry_ms = 10;
-    struct timespec start;
-    clock_gettime(CLOCK_MONOTONIC, &start);
-    while (elapsedMs(&start) < timeout_ms && i < sizeof(buf)-1) {
-        /* Read directly so this nonblocking attempt cannot wait in read_func's
-         * select() before the timeout loop can retry. */
-        if (read(in_fd, buf + i, 1) != 1) {
-            usleep(retry_ms * 1000);
-            continue;
-        }
-        if (buf[i] == 'R') {
-            /* 'R' marks the end of the cursor position response. */
-            received_response = true;
+    while (i < sizeof(buf)-1) {
+        /* Keep using unistd's functions. Here, using `read` instead of `fgets`
+         * or `fgets` guarantees us that we we can read a byte regardless on
+         * whether the sender sent end of line character(s) (CR, CRLF, LF). */
+        if (read_func(in_fd, buf + i, 1) != 1 || buf[i] == 'R') {
+            /* If we couldn't read a byte from STDIN or if 'R' was received,
+             * the transmission is finished. */
             break;
         }
 
@@ -338,21 +311,18 @@ static int getCursorPosition(void) {
         }
     }
 
-    if (fcntl(in_fd, F_SETFL, old_flags) == -1) {
-        return -1;
-    }
-
     /* NULL-terminate the buffer, this is required by `sscanf`. */
     buf[i] = '\0';
 
     /* Parse the received data to get the position of the cursor. */
-    if (!received_response || buf[0] != ESC || buf[1] != '[' || sscanf(buf+2,"%d;%d",&rows,&cols) != 2) {
+    if (buf[0] != ESC || buf[1] != '[' || sscanf(buf+2,"%d;%d",&rows,&cols) != 2) {
         return -1;
     }
     return cols;
 }
 
-/* Try to get the number of columns in the current terminal. */
+/* Try to get the number of columns in the current terminal, or assume 80
+ * if it fails. */
 static int getColumns(void) {
     int start = 0;
     int cols = 0;
@@ -384,7 +354,7 @@ static int getColumns(void) {
     /* After sending this command, we can get the new position of the cursor,
      * we'd get the size, in columns, of the opened TTY. */
     cols = getCursorPosition();
-    if (cols <= 0) {
+    if (cols == -1) {
         goto failed;
     }
 
@@ -407,7 +377,7 @@ static int getColumns(void) {
     return cols;
 
 failed:
-    return -1;
+    return 80;
 }
 
 /* Clear the screen. Used to handle ctrl+l */
@@ -595,9 +565,6 @@ void refreshShowHints(struct abuf *ab, struct linenoiseState *l, int plen) {
  * Rewrite the currently edited line accordingly to the buffer content,
  * cursor position, and number of columns of the terminal. */
 static void refreshSingleLine(struct linenoiseState *l) {
-    if (l->cols < LINENOISE_DEFAULT_COLS) {
-        l->cols = LINENOISE_DEFAULT_COLS;
-    }
     char seq[64];
     size_t plen = l->plen;
     int fd = fileno(stdout);
@@ -640,9 +607,6 @@ static void refreshSingleLine(struct linenoiseState *l) {
  * Rewrite the currently edited line accordingly to the buffer content,
  * cursor position, and number of columns of the terminal. */
 static void refreshMultiLine(struct linenoiseState *l) {
-    if (l->cols < LINENOISE_DEFAULT_COLS) {
-        l->cols = LINENOISE_DEFAULT_COLS;
-    }
     char seq[64];
     int plen = l->plen;
     int rows = (plen+l->len+l->cols-1)/l->cols; /* rows used by current buf. */
@@ -927,9 +891,6 @@ static int linenoiseEdit(char *buf, size_t buflen, const char *prompt)
     l.oldpos = l.pos = 0;
     l.len = 0;
     l.cols = getColumns();
-    if (l.cols < LINENOISE_DEFAULT_COLS) {
-        l.cols = LINENOISE_DEFAULT_COLS;
-    }
     l.maxrows = 0;
     l.history_index = 0;
 
@@ -1160,13 +1121,12 @@ int linenoiseProbe(void) {
     flushWrite();
 
     /* Try to read response */
-    const int timeout_ms = 500;
+    int timeout_ms = 500;
     const int retry_ms = 10;
     size_t read_bytes = 0;
-    struct timespec start;
-    clock_gettime(CLOCK_MONOTONIC, &start);
-    while (elapsedMs(&start) < timeout_ms && read_bytes < 4) { // response is ESC[0n or ESC[3n
+    while (timeout_ms > 0 && read_bytes < 4) { // response is ESC[0n or ESC[3n
         usleep(retry_ms * 1000);
+        timeout_ms -= retry_ms;
         char c;
         int cb = read(stdin_fileno, &c, 1);
         if (cb < 0) {
@@ -1211,15 +1171,14 @@ static int linenoiseDumb(char* buf, size_t buflen, const char* prompt) {
     flushWrite();
 
     size_t count = 0;
-    int nread = 0;
     const int in_fd = fileno(stdin);
     char c = 'c';
 
-    while (count + 1 < buflen) {
+    while (count < buflen) {
 
-        nread = read_func(in_fd, &c, 1);
+        int nread = read_func(in_fd, &c, 1);
         if (nread < 0) {
-            break;
+            return nread;
         }
         if (c == '\n') {
             break;
@@ -1247,10 +1206,9 @@ static int linenoiseDumb(char* buf, size_t buflen, const char* prompt) {
         fputc(c, stdout); /* echo */
         flushWrite();
     }
-    buf[count] = '\0';
     fputc('\n', stdout);
     flushWrite();
-    return nread < 0 ? nread : (int)count;
+    return count;
 }
 
 static void sanitize(char* src) {

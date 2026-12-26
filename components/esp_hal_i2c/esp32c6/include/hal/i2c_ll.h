@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2022-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2022-2025 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -24,18 +24,6 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-// ESP32-C6 has 1 I2C
-#define I2C_LL_GET(_attr)       I2C_LL_ ## _attr
-
-#define I2C_LL_FIFO_LEN         32 /*!< I2C hardware FIFO depth */
-#define I2C_LL_LP_FIFO_LEN      16 /*!< LP_I2C hardware FIFO depth */
-#define I2C_LL_CMD_REG_NUM      8  /*!< Number of I2C command registers */
-
-#define I2C_LL_SUPPORT_HW_FSM_RST            (1)  /*!< Support hardware FSM reset */
-#define I2C_LL_SUPPORT_HW_CLR_BUS            (1)  /*!< Support hardware clear bus */
-// #define I2C_LL_SLAVE_SUPPORT_I2CRAM_ACCESS   (1)  /*!< Slave support I2CRAM access */
-// #define I2C_LL_SLAVE_SUPPORT_SLAVE_UNMATCH   (1)  /*!< Slave support slave unmatch */
 
 /**
  * @brief I2C hardware cmd register fields.
@@ -590,7 +578,7 @@ static inline void i2c_ll_get_rxfifo_cnt(i2c_dev_t *hw, uint32_t *length)
 __attribute__((always_inline))
 static inline void i2c_ll_get_txfifo_len(i2c_dev_t *hw, uint32_t *length)
 {
-    *length = (hw->sr.txfifo_cnt >= I2C_LL_GET(FIFO_LEN)) ? 0 : (I2C_LL_GET(FIFO_LEN) - hw->sr.txfifo_cnt);
+    *length = (hw->sr.txfifo_cnt >= SOC_I2C_FIFO_LEN) ? 0 : (SOC_I2C_FIFO_LEN - hw->sr.txfifo_cnt);
 }
 
 /**
@@ -1029,15 +1017,9 @@ static inline bool i2c_ll_master_is_cmd_done(i2c_dev_t *hw, int cmd_idx)
  */
 static inline uint32_t i2c_ll_calculate_timeout_us_to_reg_val(uint32_t src_clk_hz, uint32_t timeout_us)
 {
-    uint64_t cycles = ((uint64_t)src_clk_hz * timeout_us + 999999ULL) / 1000000ULL;
-    if (cycles <= 1) {
-        return 0;
-    }
-    if (cycles >= (1ULL << I2C_TIME_OUT_VALUE_V)) {
-        return I2C_TIME_OUT_VALUE_V;
-    }
+    uint32_t clk_cycle_num_per_us = src_clk_hz / (1 * 1000 * 1000);
     // round up to an integer
-    return 32 - __builtin_clz((uint32_t)(cycles - 1));
+    return 32 - __builtin_clz(clk_cycle_num_per_us * timeout_us);
 }
 
 /**

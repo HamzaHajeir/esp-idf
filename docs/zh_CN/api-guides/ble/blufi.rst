@@ -18,8 +18,6 @@ BluFi 流程的关键部分包括数据的分片、加密以及校验和验证�
 
    对于新项目或需要添加 Wi-Fi 配网功能的场景，建议使用 `network_provisioning`_ 组件。该组件更加现代、安全，并且仍在积极维护中。
 
-   BluFi 应用程序回调函数（``esp_blufi_callbacks_t::event_cb`` 和安全处理函数）运行在 `BTC_TASK` 任务中，而不是 NimBLE Host 任务中。请在 Component config → Bluetooth → Common Options 下配置 :menuitem:`CONFIG_BT_BTC_TASK_STACK_SIZE`。:menuitem:`CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE` 不会改变 ``BTC_TASK`` 的栈大小。
-
 
 快速入门
 --------
@@ -682,8 +680,6 @@ ACK 帧格式 (8 bit)：
    BluFi 会在调用完 Negotiate_data_handler 后，发送 Negotiate_data_handler 传出的 output_data。
 
    这里的两个 ``*`` 是因为需要发出去的数据长度未知，所以需要函数自行分配 (malloc) 或者指向全局变量，并告知是否需要通过 NEED_FREE 释放内存。
-
-   如果自行实现 Negotiate_data_handler，请在共享密钥设置完成后，在该函数中调用 :cpp:func:`esp_blufi_rx_worker_release`。在没有 MPI 加速器的芯片上，该调用会释放 NimBLE BluFi 接收任务。在其他配置下，该调用不执行任何操作。
 
    .. code-block:: c
 

@@ -37,7 +37,7 @@ const char *const smp_br_event_name [SMP_BR_MAX_EVT] = {
     "BR_CONFIRM_EVT",
     "BR_RAND_EVT",
     "BR_PAIRING_FAILED_EVT",
-    "BR_ENCRYPTION_INFO_EVT",
+    "BR_ENCRPTION_INFO_EVT",
     "BR_MASTER_ID_EVT",
     "BR_ID_INFO_EVT",
     "BR_ID_ADDR_EVT",
@@ -316,14 +316,7 @@ void smp_br_state_machine_event(tSMP_CB *p_cb, tSMP_BR_EVENT event, void *p_data
     tSMP_BR_STATE       curr_state = p_cb->br_state;
     tSMP_BR_SM_TBL      state_table;
     UINT8               action, entry;
-    tSMP_BR_ENTRY_TBL   entry_table = NULL;
-    UINT32              cmpl_seq;
-
-    if (p_cb->role > HCI_ROLE_SLAVE) {
-        SMP_TRACE_ERROR("Invalid role: %d", p_cb->role);
-        return;
-    }
-    entry_table =  smp_br_entry_table[p_cb->role];
+    tSMP_BR_ENTRY_TBL   entry_table =  smp_br_entry_table[p_cb->role];
 
     SMP_TRACE_EVENT("main %s", __func__);
     if (curr_state >= SMP_BR_STATE_MAX) {
@@ -363,15 +356,9 @@ void smp_br_state_machine_event(tSMP_CB *p_cb, tSMP_BR_EVENT event, void *p_data
      * The action function may set the Param for cback.
      * Depending on param, call cback or free buffer. */
     /* execute action functions */
-    cmpl_seq = smp_get_pairing_cmpl_seq();
     for (UINT8 i = 0; i < SMP_BR_NUM_ACTIONS; i++) {
         if ((action = state_table[entry - 1][i]) != SMP_BR_SM_NO_ACTION) {
             (*smp_br_sm_action[action])(p_cb, (tSMP_INT_DATA *)p_data);
-            /* The action completed this pairing. A callback may already have
-             * reused the control block, so the rest of this row must not run. */
-            if (smp_get_pairing_cmpl_seq() != cmpl_seq) {
-                break;
-            }
         } else {
             break;
         }

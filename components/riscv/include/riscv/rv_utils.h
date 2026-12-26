@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2020-2025 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -13,11 +13,9 @@
 #include "esp_attr.h"
 #include "riscv/csr.h"
 #include "riscv/interrupt.h"
+#include "riscv/csr_pie.h"
+#include "riscv/csr_dsp.h"
 #include "sdkconfig.h"
-
-#if __riscv_zcmp && SOC_CPU_ZCMP_WORKAROUND
-#include "esp_private/interrupt_clic.h"
-#endif
 
 #if CONFIG_SECURE_ENABLE_TEE && !NON_OS_BUILD
 #include "secure_service_num.h"
@@ -29,7 +27,7 @@ extern "C" {
 
 /* Check whether the current privilege level is Machine (M) mode */
 #if CONFIG_SECURE_ENABLE_TEE
-#define IS_PRV_M_MODE()  (RV_READ_CSR(CSR_ESP_PRV_MODE) == PRV_M)
+#define IS_PRV_M_MODE()  (RV_READ_CSR(CSR_PRV_MODE) == PRV_M)
 #else
 #define IS_PRV_M_MODE()  (1UL)
 #endif
@@ -41,14 +39,14 @@ extern esprv_int_mgmt_t esp_tee_intr_sec_srv_cb;
 
 #if SOC_CPU_HAS_CSR_PC
 /*performance counter*/
-#define CSR_PCER_MACHINE    CSR_ESP_PCER_MACHINE
-#define CSR_PCMR_MACHINE    CSR_ESP_PCMR_MACHINE
-#define CSR_PCCR_MACHINE    CSR_ESP_PCCR_MACHINE
-#define CSR_PCCR_USER       CSR_ESP_PCCR_USER
+#define CSR_PCER_MACHINE    0x7e0
+#define CSR_PCMR_MACHINE    0x7e1
+#define CSR_PCCR_MACHINE    0x7e2
+#define CSR_PCCR_USER       0x802
 #endif /* SOC_CPU_HAS_CSR_PC */
 
 #if SOC_BRANCH_PREDICTOR_SUPPORTED
-#define MHCR CSR_ESP_MHCR
+#define MHCR 0x7c1
 #define MHCR_RS (1<<4)   /* R/W, address return stack set bit */
 #define MHCR_BFE (1<<5)  /* R/W, allow predictive jump set bit */
 #define MHCR_BTB (1<<12) /* R/W, branch target prediction enable bit */
@@ -104,26 +102,15 @@ FORCE_INLINE_ATTR void *rv_utils_get_sp(void)
     return sp;
 }
 
-/* Switch the stack pointer to a new address.
- *
- * Unlike the Xtensa SET_STACK, no window register management is required on
- * RISC-V; a plain register move is sufficient.  The "memory" clobber prevents
- * the compiler from reordering any accesses across the switch.
- */
-FORCE_INLINE_ATTR void rv_utils_set_sp(void *new_sp)
-{
-    asm volatile ("mv sp, %0" :: "r"(new_sp) : "memory");
-}
-
 FORCE_INLINE_ATTR uint32_t __attribute__((always_inline)) rv_utils_get_cycle_count(void)
 {
 #if !SOC_CPU_HAS_CSR_PC
     return RV_READ_CSR(cycle);
 #else
     if (IS_PRV_M_MODE()) {
-        return RV_READ_CSR(CSR_ESP_PCCR_MACHINE);
+        return RV_READ_CSR(CSR_PCCR_MACHINE);
     } else {
-        return RV_READ_CSR(CSR_ESP_PCCR_USER);
+        return RV_READ_CSR(CSR_PCCR_USER);
     }
 #endif
 }
@@ -138,9 +125,9 @@ FORCE_INLINE_ATTR void __attribute__((always_inline)) rv_utils_set_cycle_count(u
 #endif
 #else
     if (IS_PRV_M_MODE()) {
-        RV_WRITE_CSR(CSR_ESP_PCCR_MACHINE, ccount);
+        RV_WRITE_CSR(CSR_PCCR_MACHINE, ccount);
     } else {
-        RV_WRITE_CSR(CSR_ESP_PCCR_USER, ccount);
+        RV_WRITE_CSR(CSR_PCCR_USER, ccount);
     }
 #endif
 }
@@ -180,50 +167,15 @@ FORCE_INLINE_ATTR void rv_utils_set_xtvec(uint32_t xtvec_val)
 
 // ------------------ Interrupt Control --------------------
 
-#if __riscv_zcmp && SOC_CPU_ZCMP_WORKAROUND
-
-extern uint32_t g_xintthresh[SOC_CPU_CORES_NUM];
-
-FORCE_INLINE_ATTR void rv_utils_xintthres_raise(void)
-{
-    /**
-     * Make sure NOT to use `g_xintthresh[rv_utils_get_core_id()] = rv_utils_set_intlevel_regval(0xff);`
-     * since that statement would let the compiler first calculate the offset in `g_xintthresh` array
-     * before setting the interrupt threshold, which may lead to a race condition if an interrupt occurs in between.
-     */
-    uint32_t threshold = rv_utils_set_intlevel_regval(0xff);
-    g_xintthresh[rv_utils_get_core_id()] = threshold;
-}
-
-FORCE_INLINE_ATTR void rv_utils_xintthres_lower(void)
-{
-    rv_utils_restore_intlevel_regval(g_xintthresh[rv_utils_get_core_id()]);
-}
-
-#else
-
-FORCE_INLINE_ATTR void rv_utils_xintthres_raise(void)
-{
-}
-
-FORCE_INLINE_ATTR void rv_utils_xintthres_lower(void)
-{
-}
-
-#endif // __riscv_zcmp && SOC_CPU_ZCMP_WORKAROUND
-
-
 FORCE_INLINE_ATTR void rv_utils_intr_enable(uint32_t intr_mask)
 {
 #if CONFIG_SECURE_ENABLE_TEE && !NON_OS_BUILD
     esp_tee_intr_sec_srv_cb(2, SS_RV_UTILS_INTR_ENABLE, intr_mask);
 #else
     // Disable all interrupts to make updating of the interrupt mask atomic.
-    rv_utils_xintthres_raise();
     unsigned old_mstatus = RV_CLEAR_CSR(mstatus, MSTATUS_MIE);
     esprv_int_enable(intr_mask);
     RV_SET_CSR(mstatus, old_mstatus & MSTATUS_MIE);
-    rv_utils_xintthres_lower();
 #endif
 }
 
@@ -233,11 +185,9 @@ FORCE_INLINE_ATTR void rv_utils_intr_disable(uint32_t intr_mask)
     esp_tee_intr_sec_srv_cb(2, SS_RV_UTILS_INTR_DISABLE, intr_mask);
 #else
     // Disable all interrupts to make updating of the interrupt mask atomic.
-    rv_utils_xintthres_raise();
     unsigned old_mstatus = RV_CLEAR_CSR(mstatus, MSTATUS_MIE);
     esprv_int_disable(intr_mask);
     RV_SET_CSR(mstatus, old_mstatus & MSTATUS_MIE);
-    rv_utils_xintthres_lower();
 #endif
 }
 
@@ -248,12 +198,10 @@ FORCE_INLINE_ATTR void rv_utils_intr_global_enable(void)
 #else
     RV_SET_CSR(mstatus, MSTATUS_MIE);
 #endif
-    rv_utils_xintthres_lower();
 }
 
 FORCE_INLINE_ATTR void rv_utils_intr_global_disable(void)
 {
-    rv_utils_xintthres_raise();
 #if CONFIG_SECURE_ENABLE_TEE
     if (IS_PRV_M_MODE()) {
         RV_CLEAR_CSR(mstatus, MSTATUS_MIE);
@@ -338,13 +286,13 @@ FORCE_INLINE_ATTR void rv_utils_disable_fpu(void)
 
 FORCE_INLINE_ATTR void rv_utils_enable_pie(void)
 {
-    RV_WRITE_CSR(CSR_ESP_PIE_STATE, 1);
+    RV_WRITE_CSR(CSR_PIE_STATE_REG, 1);
 }
 
 
 FORCE_INLINE_ATTR void rv_utils_disable_pie(void)
 {
-    RV_WRITE_CSR(CSR_ESP_PIE_STATE, 0);
+    RV_WRITE_CSR(CSR_PIE_STATE_REG, 0);
 }
 
 #endif /* SOC_CPU_HAS_PIE */
@@ -358,13 +306,13 @@ FORCE_INLINE_ATTR void rv_utils_disable_pie(void)
 
 FORCE_INLINE_ATTR void rv_utils_enable_dsp(void)
 {
-    RV_WRITE_CSR(CSR_ESP_DSP_STATE, 1);
+    RV_WRITE_CSR(CSR_DSP_STATE_REG, 1);
 }
 
 
 FORCE_INLINE_ATTR void rv_utils_disable_dsp(void)
 {
-    RV_WRITE_CSR(CSR_ESP_DSP_STATE, 0);
+    RV_WRITE_CSR(CSR_DSP_STATE_REG, 0);
 }
 
 #endif /* SOC_CPU_HAS_DSP */
@@ -382,7 +330,7 @@ FORCE_INLINE_ATTR uintptr_t rv_utils_asynchronous_bus_get_error_pc(void)
     uint32_t error_pc;
     uint32_t mcause, mexstatus;
 
-    mexstatus = RV_READ_CSR(CSR_ESP_MEXSTATUS);
+    mexstatus = RV_READ_CSR(MEXSTATUS);
     /* MEXSTATUS: Bit 8: Indicates that a load/store access fault (MCAUSE=5/7)
      * is due to bus-error exception. If this bit is not cleared before exiting
      * the exception handler, it will trigger a bus error again.
@@ -392,19 +340,19 @@ FORCE_INLINE_ATTR uintptr_t rv_utils_asynchronous_bus_get_error_pc(void)
         return 0;
     }
     mcause = RV_READ_CSR(mcause) & 0xFF;
-    if (mcause == CAUSE_LOAD_ACCESS) {
+    if (mcause == 5) { /* Load access fault */
         /* Get the oldest PC at which the load instruction failed */
-        error_pc = RV_READ_CSR(CSR_ESP_LDPC1);
+        error_pc = RV_READ_CSR(LDPC1);
         if (error_pc == 0) {
-            error_pc = RV_READ_CSR(CSR_ESP_LDPC0);
+            error_pc = RV_READ_CSR(LDPC0);
         }
-    } else if (mcause == CAUSE_STORE_ACCESS) {
+    } else if (mcause == 7) { /* Store access fault */
         /* Get the oldest PC at which the store instruction failed */
-        error_pc = RV_READ_CSR(CSR_ESP_STPC2);
+        error_pc = RV_READ_CSR(STPC2);
         if (error_pc == 0) {
-            error_pc = RV_READ_CSR(CSR_ESP_STPC1);
+            error_pc = RV_READ_CSR(STPC1);
             if (error_pc == 0) {
-                error_pc = RV_READ_CSR(CSR_ESP_STPC0);
+                error_pc = RV_READ_CSR(STPC0);
             }
         }
     } else {
@@ -423,20 +371,13 @@ FORCE_INLINE_ATTR uintptr_t rv_utils_asynchronous_bus_get_error_pc(void)
 
 // --------------- Breakpoints/Watchpoints -----------------
 
-#if CONFIG_RISCV_USER_MODE_TRAPS
-/* U-mode code runs with its own virtual addresses, so ESP-IDF's triggers match M-mode only. */
-#define RV_TRIGGER_MODES    TDATA1_MACHINE
-#else /* CONFIG_RISCV_USER_MODE_TRAPS */
-#define RV_TRIGGER_MODES    (TDATA1_USER | TDATA1_MACHINE)
-#endif /* CONFIG_RISCV_USER_MODE_TRAPS */
-
 FORCE_INLINE_ATTR void rv_utils_set_breakpoint(int bp_num, uint32_t bp_addr)
 {
     /* The code below sets breakpoint which will trigger `Breakpoint` exception
      * instead transferring control to debugger. */
     RV_WRITE_CSR(tselect, bp_num);
     RV_WRITE_CSR(tcontrol, TCONTROL_MPTE | TCONTROL_MTE);
-    RV_WRITE_CSR(tdata1, RV_TRIGGER_MODES | TDATA1_EXECUTE);
+    RV_WRITE_CSR(tdata1, TDATA1_USER | TDATA1_MACHINE | TDATA1_EXECUTE);
     RV_WRITE_CSR(tdata2, bp_addr);
 }
 
@@ -448,7 +389,8 @@ FORCE_INLINE_ATTR void rv_utils_set_watchpoint(int wp_num,
 {
     RV_WRITE_CSR(tselect, wp_num);
     RV_WRITE_CSR(tcontrol, TCONTROL_MPTE | TCONTROL_MTE);
-    RV_WRITE_CSR(tdata1, RV_TRIGGER_MODES              |
+    RV_WRITE_CSR(tdata1, TDATA1_USER                   |
+                         TDATA1_MACHINE                |
                          ((size == 1) ? TDATA1_MATCH_EXACT : TDATA1_MATCH_NAPOT) |
                          (on_read  ? TDATA1_LOAD  : 0) |
                          (on_write ? TDATA1_STORE : 0));
@@ -561,7 +503,7 @@ FORCE_INLINE_ATTR void rv_utils_en_branch_predictor(void)
 #if CONFIG_SECURE_ENABLE_TEE && !NON_OS_BUILD
     esp_tee_intr_sec_srv_cb(1, SS_RV_UTILS_EN_BRANCH_PREDICTOR);
 #else
-    RV_SET_CSR(CSR_ESP_MHCR, MHCR_RS|MHCR_BFE|MHCR_BTB);
+    RV_SET_CSR(MHCR, MHCR_RS|MHCR_BFE|MHCR_BTB);
 #endif
 }
 
@@ -570,7 +512,7 @@ FORCE_INLINE_ATTR void rv_utils_dis_branch_predictor(void)
 #if CONFIG_SECURE_ENABLE_TEE && !NON_OS_BUILD
     esp_tee_intr_sec_srv_cb(1, SS_RV_UTILS_DIS_BRANCH_PREDICTOR);
 #else
-    RV_CLEAR_CSR(CSR_ESP_MHCR, MHCR_RS|MHCR_BFE|MHCR_BTB);
+    RV_CLEAR_CSR(MHCR, MHCR_RS|MHCR_BFE|MHCR_BTB);
 #endif
 }
 #endif

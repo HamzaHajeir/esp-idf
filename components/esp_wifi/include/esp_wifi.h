@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2015-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2015-2025 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -120,9 +120,6 @@ typedef struct {
     int                    espnow_max_encrypt_num; /**< Maximum encrypt number of peers supported by espnow */
     int                    tx_hetb_queue_num;      /**< WiFi TX HE TB QUEUE number for STA HE TB PPDU transmission */
     bool                   dump_hesigb_enable;     /**< enable dump sigb field */
-    bool                   privacy_enhancements;   /**< WiFi privacy enhancements (enables random mac, seq number, dialogue token number, vendor seq number cnt). Supported on station interface only; softAP may be added in future */
-    uint8_t                rmac_auto_reset_int;    /**< Random MAC auto-reset interval in hours (1-24) while not connected */
-    int                    wifi_task_stack_size;    /**< WIFI task stack size */
     int                    magic;                  /**< WiFi init magic number, it should be the last field */
 } wifi_init_config_t;
 
@@ -287,42 +284,6 @@ extern wifi_osi_funcs_t g_wifi_osi_funcs;
 #define WIFI_ENABLE_BSS_MAX_IDLE 0
 #endif
 
-#if CONFIG_ESP_WIFI_PASSIVE_HIDDEN_AP_SUPPORT
-#define WIFI_ENABLE_PASSIVE_HIDDEN_AP (1<<9)
-#else
-#define WIFI_ENABLE_PASSIVE_HIDDEN_AP 0
-#endif
-
-#if CONFIG_ESP_WIFI_ENABLE_WPA3_OWE_SOFTAP
-#define WIFI_ENABLE_OWE_SOFTAP (1<<10)
-#else
-#define WIFI_ENABLE_OWE_SOFTAP 0
-#endif
-
-#if CONFIG_ESP_WIFI_ENABLE_WPA3_OWE_STA
-#define WIFI_ENABLE_WPA3_OWE_STA (1<<11)
-#else
-#define WIFI_ENABLE_WPA3_OWE_STA 0
-#endif
-
-#if CONFIG_ESP_WIFI_ENABLE_WPA3_OWE_STA || CONFIG_ESP_WIFI_ENABLE_WPA3_SAE
-#define WIFI_TASK_STACK_SIZE_BASE   6144
-#else
-#define WIFI_TASK_STACK_SIZE_BASE   3072
-#endif
-
-#if !WIFI_NANO_FORMAT_ENABLED
-#define WIFI_TASK_STACK_SIZE (WIFI_TASK_STACK_SIZE_BASE + 512)
-#else
-#define WIFI_TASK_STACK_SIZE WIFI_TASK_STACK_SIZE_BASE
-#endif
-
-#if CONFIG_ESP_WIFI_ENABLE_FTM_PTP_COMPAT_MODE
-#define WIFI_ENABLE_FTM_PTP (1<<12)
-#else
-#define WIFI_ENABLE_FTM_PTP 0
-#endif
-
 #define CONFIG_FEATURE_WPA3_SAE_BIT     (1<<0)
 #define CONFIG_FEATURE_CACHE_TX_BUF_BIT (1<<1)
 #define CONFIG_FEATURE_FTM_INITIATOR_BIT (1<<2)
@@ -332,10 +293,6 @@ extern wifi_osi_funcs_t g_wifi_osi_funcs;
 #define CONFIG_FEATURE_11R_BIT (1<<6)
 #define CONFIG_FEATURE_WIFI_ENT_BIT (1<<7)
 #define CONFIG_FEATURE_BSS_MAX_IDLE_BIT (1<<8)
-#define CONFIG_FEATURE_WIFI_PASSIVE_HIDDEN_AP_BIT (1<<9)
-#define CONFIG_FEATURE_OWE_SOFTAP_BIT (1<<10)
-#define CONFIG_FEATURE_WPA3_OWE_STA_BIT (1<<11)
-#define CONFIG_FEATURE_FTM_PTP_BIT (1<<12)
 
 /* Set additional WiFi features and capabilities */
 #define WIFI_FEATURE_CAPS (WIFI_ENABLE_WPA3_SAE | \
@@ -346,23 +303,7 @@ extern wifi_osi_funcs_t g_wifi_osi_funcs;
                            WIFI_ENABLE_GMAC | \
                            WIFI_ENABLE_11R  | \
                            WIFI_ENABLE_ENTERPRISE | \
-                           WIFI_ENABLE_BSS_MAX_IDLE | \
-                           WIFI_ENABLE_PASSIVE_HIDDEN_AP | \
-                           WIFI_ENABLE_OWE_SOFTAP | \
-                           WIFI_ENABLE_WPA3_OWE_STA | \
-                           WIFI_ENABLE_FTM_PTP)
-
-#if CONFIG_ESP_WIFI_PRIVACY_ENHANCEMENTS_ENABLED
-#define WIFI_PRIVACY_ENHANCEMENTS_ENABLED true
-#else
-#define WIFI_PRIVACY_ENHANCEMENTS_ENABLED false
-#endif
-
-#ifdef CONFIG_ESP_WIFI_RMAC_AUTO_RESET_INTERVAL
-#define WIFI_RMAC_AUTO_RESET_INTERVAL CONFIG_ESP_WIFI_RMAC_AUTO_RESET_INTERVAL
-#else
-#define WIFI_RMAC_AUTO_RESET_INTERVAL 0
-#endif
+                           WIFI_ENABLE_BSS_MAX_IDLE)
 
 #define WIFI_INIT_CONFIG_DEFAULT() { \
     .osi_funcs = &g_wifi_osi_funcs, \
@@ -390,9 +331,6 @@ extern wifi_osi_funcs_t g_wifi_osi_funcs;
     .espnow_max_encrypt_num = CONFIG_ESP_WIFI_ESPNOW_MAX_ENCRYPT_NUM, \
     .tx_hetb_queue_num = WIFI_TX_HETB_QUEUE_NUM, \
     .dump_hesigb_enable = WIFI_DUMP_HESIGB_ENABLED, \
-    .privacy_enhancements = WIFI_PRIVACY_ENHANCEMENTS_ENABLED, \
-    .rmac_auto_reset_int = WIFI_RMAC_AUTO_RESET_INTERVAL, \
-    .wifi_task_stack_size = WIFI_TASK_STACK_SIZE, \
     .magic = WIFI_INIT_CONFIG_MAGIC\
 }
 
@@ -513,14 +451,13 @@ esp_err_t esp_wifi_restore(void);
   * @attention 4. This API attempts to connect to an Access Point (AP) only once. To enable reconnection in case of a connection failure, please use
   *               the 'failure_retry_cnt' feature in the 'wifi_sta_config_t'. Users are suggested to implement reconnection logic in their application
   *               for scenarios where the specified AP does not exist, or reconnection is desired after the device has received a disconnect event.
-  * @attention 5. This API will return ESP_ERR_WIFI_CONN if the station is already in CONNECTING state.
   *
   * @return
   *    - ESP_OK: succeed
   *    - ESP_ERR_WIFI_NOT_INIT: WiFi is not initialized by esp_wifi_init
   *    - ESP_ERR_WIFI_NOT_STARTED: WiFi is not started by esp_wifi_start
   *    - ESP_ERR_WIFI_MODE: WiFi mode error
-  *    - ESP_ERR_WIFI_CONN: WiFi internal error, station or soft-AP control block wrong, or station is already in CONNECTING state
+  *    - ESP_ERR_WIFI_CONN: WiFi internal error, station or soft-AP control block wrong
   *    - ESP_ERR_WIFI_SSID: SSID of AP which station connects is invalid
   */
 esp_err_t esp_wifi_connect(void);
@@ -568,8 +505,6 @@ esp_err_t esp_wifi_deauth_sta(uint16_t aid);
   *            so call any one to free the memory once the scan is done.
   * @attention The values of maximum active scan time and passive scan time per channel are limited to 1500 milliseconds.
   *            Values above 1500ms may cause station to disconnect from AP and are not recommended.
-  * @attention A scan in progress is cancelled when a CSA is received or initiated and when the
-  *            channel switch takes effect.
   *
   * @param     config  configuration settings for scanning, if set to NULL default settings will be used
   *                    of which default values are show_hidden:false, scan_type:active, scan_time.active.min:0,
@@ -836,9 +771,8 @@ esp_err_t esp_wifi_get_bandwidth(wifi_interface_t ifx, wifi_bandwidth_t *bw);
   *
   * @attention 1. This API should be called after esp_wifi_start() and before esp_wifi_stop()
   * @attention 2. When device is in STA mode, this API should not be called when STA is scanning or connecting to an external AP
-  * @attention 3. When device is in softAP mode and has connected to external STAs, it initiates the CSA process
-  * @attention 4. When device is in STA+softAP mode, this API should not be called when STA is scanning or connecting to an external AP
-  *               or softAP has connected to external STAs.
+  * @attention 3. When device is in softAP mode, this API should not be called when softAP has connected to external STAs
+  * @attention 4. When device is in STA+softAP mode, this API should not be called when in the scenarios described above
   * @attention 5. The channel info set by this API will not be stored in NVS. So If you want to remember the channel used before WiFi stop,
   *               you need to call this API again after WiFi start, or you can call `esp_wifi_set_config()` to store the channel info in NVS.
   * @attention 6. When operating in 5 GHz band, the second channel is automatically determined by the primary channel according to the 802.11 standard.
@@ -870,20 +804,6 @@ esp_err_t esp_wifi_set_channel(uint8_t primary, wifi_second_chan_t second);
   *    - ESP_ERR_INVALID_ARG: invalid argument
   */
 esp_err_t esp_wifi_get_channel(uint8_t *primary, wifi_second_chan_t *second);
-
-/**
-  * @brief     Get the home channel of device
-  *
-  * @param     primary   store primary channel
-  * @param[out]  second  store second channel
-  *
-  * @return
-  *    - ESP_OK: succeed
-  *    - ESP_ERR_WIFI_NOT_INIT: WiFi is not initialized by esp_wifi_init
-  *    - ESP_ERR_WIFI_NOT_STARTED: WiFi is not started by esp_wifi_start
-  *    - ESP_ERR_INVALID_ARG: invalid argument
-  */
-esp_err_t esp_wifi_get_home_channel(uint8_t *primary, wifi_second_chan_t *second);
 
 /**
   * @brief     configure country info
@@ -1449,23 +1369,16 @@ esp_err_t esp_wifi_set_rssi_threshold(int32_t rssi);
   * @brief      Start an FTM Initiator session by sending FTM request
   *             If successful, event WIFI_EVENT_FTM_REPORT is generated with the result of the FTM procedure
   *
- * @attention  1. Use this API only in Station mode.
- * @attention  2. If FTM is initiated on a different channel than Station is connected in or internal SoftAP is started in,
- *                FTM defaults to a single burst in ASAP mode.
- * @attention  3. If cfg->ptp_compatible is set but CONFIG_ESP_WIFI_ENABLE_FTM_PTP_COMPAT_MODE is disabled,
- *                the session is rejected with ESP_ERR_INVALID_ARG.
- * @attention  4. When cfg->ptp_compatible is set, the session requests a single PTP-compatible
- *                ASAP burst of 3 FTM frames as defined by IEEE 802.1AS-2020; the burst duration
- *                and Min Delta FTM are selected by cfg->log_sync_intvl per IEEE 802.1AS-2020 §12.6.
- *
- * @param      cfg  FTM Initiator session configuration
- *
- * @return
- *    - ESP_OK: succeed
- *    - ESP_ERR_INVALID_ARG: invalid argument, including a PTP-compatible request
- *                (cfg->ptp_compatible set) while CONFIG_ESP_WIFI_ENABLE_FTM_PTP_COMPAT_MODE is disabled
- *    - others: failed
- */
+  * @attention  1. Use this API only in Station mode.
+  * @attention  2. If FTM is initiated on a different channel than Station is connected in or internal SoftAP is started in,
+  *                FTM defaults to a single burst in ASAP mode.
+  *
+  * @param      cfg  FTM Initiator session configuration
+  *
+  * @return
+  *    - ESP_OK: succeed
+  *    - others: failed
+  */
 esp_err_t esp_wifi_ftm_initiate_session(wifi_ftm_initiator_cfg_t *cfg);
 
 /**
@@ -1494,144 +1407,26 @@ esp_err_t esp_wifi_ftm_end_session(void);
 esp_err_t esp_wifi_ftm_resp_set_offset(int16_t offset_cm);
 
 /**
- * @brief      Get FTM measurements report copied into a user provided buffer.
- *
- * @attention  1. To get the FTM report, user first needs to allocate a buffer of size
- *                (sizeof(wifi_ftm_report_entry_t) * num_entries) where the API will fill up to num_entries
- *                valid FTM measurements in the buffer. Total number of entries can be found in the event
- *                WIFI_EVENT_FTM_REPORT as ftm_report_num_entries
- * @attention  2. The internal FTM report is freed upon use of this API OR after initiating a fresh FTM session
- * @attention  3. Passing the buffer as NULL merely frees the FTM report
- *
- * @param      report  Pointer to the buffer for receiving the FTM report
- * @param      num_entries Number of FTM report entries to fill. Entries beyond those available are zeroed.
- *
- * @return
- *    - ESP_OK: succeed
- *    - others: failed
- */
+  * @brief      Get FTM measurements report copied into a user provided buffer.
+  *
+  * @attention  1. To get the FTM report, user first needs to allocate a buffer of size
+  *                (sizeof(wifi_ftm_report_entry_t) * num_entries) where the API will fill up to num_entries
+  *                valid FTM measurements in the buffer. Total number of entries can be found in the event
+  *                WIFI_EVENT_FTM_REPORT as ftm_report_num_entries
+  * @attention  2. The internal FTM report is freed upon use of this API OR after initiating a fresh FTM session
+  * @attention  3. Passing the buffer as NULL merely frees the FTM report
+  *
+  * @param      report  Pointer to the buffer for receiving the FTM report
+  * @param      num_entries Number of FTM report entries to be filled in the report
+  *
+  * @return
+  *    - ESP_OK: succeed
+  *    - others: failed
+  */
 esp_err_t esp_wifi_ftm_get_report(wifi_ftm_report_entry_t *report, uint8_t num_entries);
 
 /**
- * @brief      Get the Vendor Specific IEs the peer sent during an FTM session.
- *
- * @attention  1. Only collected when wifi_ftm_initiator_cfg_t::report_vendor_ie was set.
- * @attention  2. The count is reported in WIFI_EVENT_FTM_REPORT as ftm_vendor_num_entries.
- *                Pair an IE with its measurement by matching dialog_token against
- *                wifi_ftm_report_entry_t::dlog_token.
- * @attention  3. More than one entry may carry dialog_token 0: one from the initial FTM Response
- *                and, in a non-ASAP session, one from the first measurement frame that follows it.
- *                Per IEEE 802.11-2024 §11.21.6.4.2 only that frame has a reserved Follow Up Dialog
- *                Token; a later burst opens with the Follow Up Dialog Token of the previous burst's
- *                last measurement. Both report no measurement, so they match no
- *                wifi_ftm_report_entry_t and must be handled separately.
- * @attention  4. An IE longer than WIFI_FTM_VENDOR_IE_MAX_LEN is dropped, not truncated.
- * @attention  5. The data is freed by this API, a new session, or esp_wifi_stop().
- * @attention  6. Passing NULL frees the data. With a non-NULL buffer, entries beyond those
- *                available are zeroed.
- *
- * @param      data Buffer for the Vendor Specific IEs, or NULL to free the data
- * @param      num_entries Number of entries to fill
- *
- * @return
- *    - ESP_OK: succeed
- *    - ESP_FAIL: nothing captured, data already fetched, or num_entries is 0 (buffer untouched)
- *    - others: failed
- */
-esp_err_t esp_wifi_ftm_get_vendor_data(wifi_ftm_vendor_data_t *data, uint8_t num_entries);
-
-/**
-  * @brief     FTM Responder Vendor Specific IE fill callback.
-  *
-  *            Invoked from the lmac TX path for every FTM measurement frame the responder composes.
-  *
-  * @attention Runs in ppTask, not the Wi-Fi task. The callback and its data must be IRAM/DRAM
-  *            resident; do not block, allocate, or call esp_wifi_* APIs.
-  *
-  * @attention The initiator files the IE under followup_dialog_token, not dialog_token, since the
-  *            frame reports the t1/t4 of the measurement that token identifies.
-  *
-  * @param     peer_mac MAC address of the FTM Initiator
-  * @param     dialog_token Dialog Token of the FTM frame being composed
-  * @param     followup_dialog_token Follow Up Dialog Token of the measurement this frame reports, 0 if none
-  * @param     t1 TOD of the reported measurement in picoseconds, 0 if invalid
-  * @param     t4 TOA of the ACK to the reported measurement in picoseconds, 0 if invalid
-  * @param     ie_buf Buffer of the registered IE length. The driver writes Element ID, Length and
-  *            vendor_ie_oui at offsets 0..4; the callback writes the payload from offset 5 onward
-  * @param     ie_len In: full registered element size in bytes. Out: offset of the first byte the
-  *            driver should zero-fill (5 + payload bytes written)
-  *
-  * @return    0 to fill the IE, non-zero to decline. On decline the driver sends the registered
-  *            vendor_ie_oui followed by zeroes, so the element is still well formed.
-  */
-typedef int (*esp_wifi_ftm_resp_vendor_ie_cb_t)(const uint8_t peer_mac[6],
-                                                uint8_t dialog_token, uint8_t followup_dialog_token,
-                                                uint64_t t1, uint64_t t4,
-                                                uint8_t *ie_buf, uint16_t *ie_len);
-
-/**
- * @brief      FTM Responder request decision callback.
- *
- *             Invoked synchronously on the Wi-Fi task while an incoming FTM Request is processed,
- *             before the Responder answers.
- *
- * @attention Runs on the Wi-Fi task, so it must not call esp_wifi_* APIs (they would deadlock).
- *            Keep the work bounded; the Initiator is waiting for the FTM Response.
- *
- * @param      req Burst the Responder would run, as granted rather than as requested
- * @param      comeback_sec Comeback time in seconds. Only read when returning
- *             WIFI_FTM_RESP_RETRY_LATER. Capped to WIFI_FTM_MAX_COMEBACK_TIME_SEC.
- *
- * @return     WIFI_FTM_RESP_ACCEPT, WIFI_FTM_RESP_INCAPABLE, or WIFI_FTM_RESP_RETRY_LATER.
- *             Any other value is treated as WIFI_FTM_RESP_INCAPABLE. WIFI_FTM_RESP_RETRY_LATER
- *             maps to the IEEE 802.11-2024 Status Indication "Request failed"
- *             (IEEE 802.11-2024 §9.4.2.166, Table 9-321) with the selected comeback time, so
- *             the Initiator does not retry immediately.
- */
-typedef wifi_ftm_resp_status_t (*wifi_ftm_req_cb_t)(const wifi_ftm_peer_request_t *req,
-                                                    uint8_t *comeback_sec);
-
-/**
-  * @brief FTM Responder callback registration
-  *
-  * Zero-initialize before use. A NULL callback leaves that hook unregistered; the driver then
-  * accepts every request and sends no Vendor Specific IE.
-  */
-typedef struct {
-    wifi_ftm_req_cb_t req_cb;                      /**< Decides whether an FTM Request is accepted, NULL to accept all */
-    esp_wifi_ftm_resp_vendor_ie_cb_t vendor_ie_cb; /**< Fills the Vendor Specific IE, NULL to send none */
-    uint8_t vendor_ie_oui[3];                       /**< OUI the driver writes when vendor_ie_cb declines.
-                                                        Must not be all zero when vendor_ie_cb is set.
-                                                        Ignored when vendor_ie_cb is NULL. */
-    uint16_t vendor_ie_len;                        /**< Fixed Vendor Specific IE length, WIFI_FTM_VENDOR_IE_MIN_LEN to
-                                                        WIFI_FTM_VENDOR_IE_MAX_LEN. Ignored when vendor_ie_cb is NULL. */
-    bool vendor_ie_initial_frame_only;             /**< true: attach the IE only to the initial FTM Response;
-                                                        false: attach it to every FTM frame. Ignored when vendor_ie_cb is NULL. */
-} wifi_ftm_resp_cb_config_t;
-
-/**
- * @brief      Register the FTM Responder callbacks.
- *
- * @attention  1. The registration survives esp_wifi_stop()/start() and a SoftAP restart; it is
- *                cleared only by esp_wifi_deinit().
- * @attention  2. Pass NULL or a zeroed struct to unregister both. A vendor IE change while an FTM
- *                Responder session is active returns ESP_ERR_INVALID_STATE.
- * @attention  3. Each call replaces the whole registration.
- *
- * @param      config Configuration struct, or NULL to unregister.
- *
- * @return
- *    - ESP_OK: succeed
- *    - ESP_ERR_WIFI_NOT_INIT: WiFi is not initialized by esp_wifi_init
- *    - ESP_ERR_WIFI_NOT_STARTED: WiFi is not started by esp_wifi_start
- *    - ESP_ERR_INVALID_ARG: vendor_ie_len out of range, or vendor_ie_oui all zero with vendor_ie_cb set
- *    - ESP_ERR_INVALID_STATE: vendor IE registration changed while an FTM Responder session is active
- *    - others: failed
- */
-esp_err_t esp_wifi_ftm_register_callbacks(const wifi_ftm_resp_cb_config_t *config);
-
-/**
- * @brief      Enable or disable 11b rate of specified interface
+  * @brief      Enable or disable 11b rate of specified interface
   *
   * @attention  1. This API should be called after esp_wifi_init() and before esp_wifi_start().
   * @attention  2. Only when really need to disable 11b rate call this API otherwise don't call this.
@@ -1766,8 +1561,6 @@ esp_err_t esp_wifi_config_80211_tx(wifi_interface_t ifx, wifi_tx_rate_config_t *
   * @brief      Disable PMF configuration for specified interface
   *
   * @attention  This API should be called after esp_wifi_set_config() and before esp_wifi_start().
-  * @attention  SoftAP: PMF cannot be disabled for `WIFI_AUTH_WPA3_PSK`, `WIFI_AUTH_WPA2_WPA3_PSK`, `WIFI_AUTH_OWE`, or when `wifi_ap_config_t.wpa3_compatible_mode` is enabled.
-  * @attention  Station: PMF cannot be disabled when `wifi_sta_config_t.threshold.authmode` is `WIFI_AUTH_WPA3_PSK`, `WIFI_AUTH_WPA2_WPA3_PSK`, or `WIFI_AUTH_OWE` (see `wifi_scan_threshold_t`), or when `disable_wpa3_compatible_mode` is false.
   *
   * @param      ifx  Interface to be configured.
   *
@@ -1796,8 +1589,6 @@ esp_err_t esp_wifi_sta_get_aid(uint16_t *aid);
   *
   * @return
   *    - ESP_OK: succeed
-  *    - ESP_ERR_WIFI_NOT_STARTED: WiFi is not started by esp_wifi_start
-  *    - ESP_ERR_WIFI_NOT_CONNECT: No connection between STA and AP
   */
 esp_err_t esp_wifi_sta_get_negotiated_phymode(wifi_phy_mode_t *phymode);
 
@@ -1987,48 +1778,28 @@ esp_err_t esp_wifi_get_bandwidths(wifi_interface_t ifx, wifi_bandwidths_t *bw);
 /**
   * @brief      Send action frame on target channel
   *
-  * @attention 1. This API will return ESP_FAIL when called for STA interface (req->ifx == WIFI_IF_STA)
-  *               while the station is in CONNECTING state.
-  * @attention 2. When PMF is enabled, broadcast action frames must be non-robust.
-  * @attention 3. wait_time_ms must be greater than 0. If wait_time_ms is 0, the API returns ESP_ERR_WIFI_ARG.
-  * @attention 4. The API returns ESP_FAIL while a CSA is pending. An ongoing operation is cancelled
-  *               when a CSA is received or initiated.
-  * @attention 5. For a connected STA the beacon timeout is suspended during the operation and
-  *               restarted when it ends, so a lost AP is detected only inactive_time (default 6 s)
-  *               after it completes.
-  *
   * @param    req   action tx request structure containing relevant fields
   *
   * @return
   *    - ESP_OK: succeed
   *    - ESP_ERR_NO_MEM: failed to allocate memory
-  *    - ESP_ERR_WIFI_MODE: WiFi mode is wrong
-  *    - ESP_ERR_WIFI_ARG: the <channel, sec_channel> pair is invalid or destination MAC address is all zeros, or wait_time_ms is 0
-  *    - ESP_FAIL: failed to send frame, STA is in CONNECTING state, or a CSA is pending
+  *    - ESP_ERR_INVALID_ARG: the <channel, sec_channel> pair is invalid
+  *    - ESP_FAIL: failed to send frame
   */
 esp_err_t esp_wifi_action_tx_req(wifi_action_tx_req_t *req);
 
 /**
   * @brief      Remain on the target channel for required duration
   *
-  * @attention 1. The API returns ESP_ERR_WIFI_ARG when `req->allow_broadcast` is true and the device operates in AP+STA mode.
-  * @attention 2. The API returns ESP_FAIL when called for STA interface (req->ifx == WIFI_IF_STA)
-  *               while the station is in CONNECTING state.
-  * @attention 3. wait_time_ms must be greater than 0 for WIFI_ROC_REQ only.
-  * @attention 4. The API returns ESP_FAIL while a CSA is pending. An ongoing operation is cancelled
-  *               when a CSA is received or initiated.
-  * @attention 5. For a connected STA the beacon timeout is suspended during the operation and
-  *               restarted when it ends, so a lost AP is detected only inactive_time (default 6 s)
-  *               after it completes.
+  * @attention 1. The API returns ESP_ERR_INVALID_ARG when `req->allow_broadcast` is true and the device operates in AP+STA mode.
   *
   * @param    req  roc request structure containing relevant fields
   *
   * @return
   *    - ESP_OK: succeed
   *    - ESP_ERR_NO_MEM: failed to allocate memory
-  *    - ESP_ERR_WIFI_MODE: WiFi mode is wrong
-  *    - ESP_ERR_WIFI_ARG: the <channel, sec_channel> pair is invalid, allow_broadcast is true in AP+STA mode, or wait_time_ms is 0 for WIFI_ROC_REQ
-  *    - ESP_FAIL: failed to perform roc operation, STA is in CONNECTING state, or a CSA is pending
+  *    - ESP_ERR_INVALID_ARG: the <channel, sec_channel> pair is invalid
+  *    - ESP_FAIL: failed to perform roc operation
   */
 esp_err_t esp_wifi_remain_on_channel(wifi_roc_req_t * req);
 
@@ -2045,22 +1816,6 @@ esp_err_t esp_wifi_remain_on_channel(wifi_roc_req_t * req);
   */
 esp_err_t esp_wifi_beacon_offset_sample_beacon(void);
 #endif
-
-/**
-  * @brief      Configure if WIFI_EVENT_STA_TBTT event is enabled
-  *
-  * @attention 1. This API should be called after initialization.
-  * @attention 2. The TBTT event works with all power save types and is posted at the actual wake-up interval
-  *               determined by the current power save type.
-  * @attention 3. Event posting is best-effort and non-blocking. Events are silently dropped when the event queue is full.
-  *
-  * @param      enabled True to enable WIFI_EVENT_STA_TBTT event, false to disable
-  *
-  * @return
-  *    - ESP_OK: succeed
-  *    - others: failed
-  */
-esp_err_t esp_wifi_configure_station_tbtt_event(bool enabled);
 
 #ifdef __cplusplus
 }

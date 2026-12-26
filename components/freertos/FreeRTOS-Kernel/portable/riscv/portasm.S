@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2015-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2015-2025 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -8,13 +8,11 @@
 #include "freertos/FreeRTOSConfig.h"
 #include "soc/soc_caps.h"
 #include "riscv/rvruntime-frames.h"
-#include "riscv/encoding.h"
-#include "riscv/csr.h"
+#include "riscv/csr_hwlp.h"
+#include "riscv/csr_pie.h"
+#include "riscv/csr_dsp.h"
 
     .extern pxCurrentTCBs
-#if CONFIG_FREERTOS_DEBUG_TASK_PIE_BLACKLIST
-    .extern vPortAbortIfTaskPieBlacklisted
-#endif
 
 #if CONFIG_ESP_SYSTEM_HW_STACK_GUARD
 #include "esp_private/hw_stack_guard.h"
@@ -26,7 +24,6 @@
     .global pxCurrentTCBs
     .global vTaskSwitchContext
     .global xPortSwitchFlag
-    .global port_uxCoreStartupDone
 #if CONFIG_ESP_SYSTEM_HW_STACK_GUARD
     .global xIsrStackBottom
     .global esp_hw_stack_guard_monitor_stop
@@ -80,16 +77,8 @@ rtos_save_\name\()_coproc:
      * scheduler is started anyway */
     beqz  a0, rtos_save_\name\()_coproc_norestore
     mv    s1, a0                    /* s1 = pxCurrentTCBs */
-#if CONFIG_FREERTOS_DEBUG_TASK_PIE_BLACKLIST
-    /* Abort before pinning or saving context if this task is blacklisted from PIE use */
-    .if \coproc_idx == PIE_COPROC_IDX
-    mv    a1, sp
-    call  vPortAbortIfTaskPieBlacklisted
-    .endif
-#endif /* CONFIG_FREERTOS_DEBUG_TASK_PIE_BLACKLIST */
-    /* Prepare parameters of pxPortUpdateCoprocOwner. Source the TCB from s1, which
-     * is preserved across any call made above. */
-    mv    a2, s1
+    /* Prepare parameters of pxPortUpdateCoprocOwner */
+    mv    a2, a0
     li    a1, \coproc_idx
     csrr  a0, mhartid
     call  pxPortUpdateCoprocOwner
@@ -125,32 +114,13 @@ rtos_save_\name\()_coproc_nosave:
     sw    a2, RV_COPROC_ENABLE(a0)
     /* Check if the former coprocessor enable bit was set */
     andi  a2, a1, 1 << \coproc_idx
-#if SOC_CPU_HAS_PIE
-    .if \coproc_idx == PIE_COPROC_IDX
-    /* The enable bit is never cleared for the PIE, so this is the task's first PIE use */
-    beqz  a2, rtos_save_\name\()_coproc_first_use
-    .else
     beqz  a2, rtos_save_\name\()_coproc_norestore
-    .endif
-#else
-    beqz  a2, rtos_save_\name\()_coproc_norestore
-#endif /* SOC_CPU_HAS_PIE */
     /* Enable bit was set, restore the coprocessor context */
     lw    a0, RV_COPROC_SA+\coproc_idx*4(a0)      /* a0 = RvCoprocSaveArea->sa_coprocs[\coproc_idx] */
     \restore_coproc_regs a0
 rtos_save_\name\()_coproc_norestore:
     /* Return from routine via s0, instead of ra */
     jr    s0
-#if SOC_CPU_HAS_PIE
-    .if \coproc_idx == PIE_COPROC_IDX
-rtos_save_\name\()_coproc_first_use:
-    /* Abort before the task executes its first PIE instruction if its stack does not support PIE data accesses */
-    mv    a0, s1
-    mv    a1, sp
-    call  vPortAbortIfPieStackNotSimdCapable
-    jr    s0
-    .endif
-#endif /* SOC_CPU_HAS_PIE */
     .size rtos_save_\name\()_coproc, .-rtos_save_\name\()_coproc
 
 .endm
@@ -164,14 +134,14 @@ rtos_save_\name\()_coproc_first_use:
  */
 .macro hwlp_enable scratch_reg=a0
     li      \scratch_reg, 1
-    csrw    CSR_ESP_HWLP_STATE, \scratch_reg
+    csrw    CSR_HWLP_STATE_REG, \scratch_reg
 .endm
 
 /**
  * @brief Disable HW Loop CPU feature while returning the former status in the given register
  */
 .macro hwlp_disable reg
-    csrrw \reg, CSR_ESP_HWLP_STATE, zero
+    csrrw \reg, CSR_HWLP_STATE_REG, zero
     /* Only keep the lowest two bits */
     andi  \reg, \reg, 0b11
     /* If register is 0, HWLP was off */
@@ -185,33 +155,33 @@ rtos_save_\name\()_coproc_first_use:
  * @brief Macros to save and restore the hardware loop registers to and from the given frame
  */
 .macro hwlp_save_regs frame=sp
-    csrr    a1, CSR_ESP_LOOP0_START_ADDR
+    csrr    a1, CSR_LOOP0_START_ADDR
     sw      a1, RV_HWLOOP_START0(\frame)
-    csrr    a1, CSR_ESP_LOOP0_END_ADDR
+    csrr    a1, CSR_LOOP0_END_ADDR
     sw      a1, RV_HWLOOP_END0(\frame)
-    csrr    a1, CSR_ESP_LOOP0_COUNT
+    csrr    a1, CSR_LOOP0_COUNT
     sw      a1, RV_HWLOOP_COUNT0(\frame)
-    csrr    a1, CSR_ESP_LOOP1_START_ADDR
+    csrr    a1, CSR_LOOP1_START_ADDR
     sw      a1, RV_HWLOOP_START1(\frame)
-    csrr    a1, CSR_ESP_LOOP1_END_ADDR
+    csrr    a1, CSR_LOOP1_END_ADDR
     sw      a1, RV_HWLOOP_END1(\frame)
-    csrr    a1, CSR_ESP_LOOP1_COUNT
+    csrr    a1, CSR_LOOP1_COUNT
     sw      a1, RV_HWLOOP_COUNT1(\frame)
 .endm
 
 .macro hwlp_restore_regs frame=sp
     lw      a1, RV_HWLOOP_START0(\frame)
-    csrw    CSR_ESP_LOOP0_START_ADDR, a1
+    csrw    CSR_LOOP0_START_ADDR, a1
     lw      a1, RV_HWLOOP_END0(\frame)
-    csrw    CSR_ESP_LOOP0_END_ADDR, a1
+    csrw    CSR_LOOP0_END_ADDR, a1
     lw      a1, RV_HWLOOP_COUNT0(\frame)
-    csrw    CSR_ESP_LOOP0_COUNT, a1
+    csrw    CSR_LOOP0_COUNT, a1
     lw      a1, RV_HWLOOP_START1(\frame)
-    csrw    CSR_ESP_LOOP1_START_ADDR, a1
+    csrw    CSR_LOOP1_START_ADDR, a1
     lw      a1, RV_HWLOOP_END1(\frame)
-    csrw    CSR_ESP_LOOP1_END_ADDR, a1
+    csrw    CSR_LOOP1_END_ADDR, a1
     lw      a1, RV_HWLOOP_COUNT1(\frame)
-    csrw    CSR_ESP_LOOP1_COUNT, a1
+    csrw    CSR_LOOP1_COUNT, a1
 .endm
 
 
@@ -226,7 +196,7 @@ hwlp_restore_if_used:
     addi  sp, sp, -16
     sw    ra, (sp)
     /* Re-enable the HWLP coprocessor */
-    csrwi CSR_ESP_HWLP_STATE, HWLP_CLEAN_STATE
+    csrwi CSR_HWLP_STATE_REG, HWLP_CLEAN_STATE
     /* Check if the HWLP was ever used by this task, if yes:
      * - Set HWLP state to DIRTY if any of the HWLP counter is != 0.
      *   Please note that the `hwlp_restore_regs` macro will set the DIRTY bit!
@@ -243,19 +213,18 @@ hwlp_restore_if_used:
     lw    a3, RV_COPROC_SA+HWLP_COPROC_IDX*4(a0)      /* a0 = RvCoprocSaveArea->sa_coprocs[HWLP_COPROC_IDX] */
     /* This will set the dirty flag for sure, a2 is preserved */
     hwlp_restore_regs a3
-#if SOC_CPU_HAS_HWLOOP_STATE_BUG && CONFIG_ESP32P4_REV_MIN_FULL < 300
+#if SOC_CPU_HAS_HWLOOP_STATE_BUG && ESP32P4_REV_MIN_FULL <= 1
     /* The hardware doesn't update the HWLP state properly after executing the last instruction,
-     * as such, we must manually put the state of the HWLP to dirty now if any counter is not 0.
-     * This erratum is fixed in silicon revision v3.0. */
-    csrr  a3, CSR_ESP_LOOP0_COUNT
+     * as such, we must manually put the state of the HWLP to dirty now if any counter is not 0 */
+    csrr  a3, CSR_LOOP0_COUNT
     bnez  a3, _hwlp_restore_end
-    csrr  a3, CSR_ESP_LOOP1_COUNT
+    csrr  a3, CSR_LOOP1_COUNT
     bnez  a3, _hwlp_restore_end
     /* The counters are 0, mark the HWLP coprocessor as disabled in the enable flag and clean the state */
     xori  a2, a2, 1 << HWLP_COPROC_IDX
     sw    a2, RV_COPROC_ENABLE(a0)
-#endif /* SOC_CPU_HAS_HWLOOP_STATE_BUG && CONFIG_ESP32P4_REV_MIN_FULL < 300 */
-    csrwi CSR_ESP_HWLP_STATE, HWLP_CLEAN_STATE
+#endif /* SOC_CPU_HAS_HWLOOP_STATE_BUG && ESP32P4_REV_MIN_FULL <= 1 */
+    csrwi CSR_HWLP_STATE_REG, HWLP_CLEAN_STATE
 _hwlp_restore_end:
     lw    ra, (sp)
     addi  sp, sp, 16
@@ -271,14 +240,14 @@ _hwlp_restore_end:
  */
 .macro pie_enable scratch_reg=a0
     li      \scratch_reg, 1
-    csrw    CSR_ESP_PIE_STATE, \scratch_reg
+    csrw    CSR_PIE_STATE_REG, \scratch_reg
 .endm
 
 /**
  * @brief Disable the PIE coprocessor while returning the former status in the given register
  */
 .macro pie_disable reg
-    csrrw \reg, CSR_ESP_PIE_STATE, zero
+    csrrw \reg, CSR_PIE_STATE_REG, zero
     /* Only keep the lowest two bits, if register is 0, PIE was off */
     andi  \reg, \reg, 0b11
     beqz  \reg, 1f
@@ -417,14 +386,14 @@ generate_coprocessor_routine pie, PIE_COPROC_IDX, pie_enable, pie_save_regs, pie
  */
 .macro dsp_enable scratch_reg=a0
     li      \scratch_reg, 1
-    csrw    CSR_ESP_DSP_STATE, \scratch_reg
+    csrw    CSR_DSP_STATE_REG, \scratch_reg
 .endm
 
 /**
  * @brief Disable the DSP coprocessor while returning the former status in the given register
  */
 .macro dsp_disable reg
-    csrrw \reg, CSR_ESP_DSP_STATE, zero
+    csrrw \reg, CSR_DSP_STATE_REG, zero
     /* Only keep the lowest two bits, if register is 0, DSP was off */
     andi  \reg, \reg, 0b11
     beqz  \reg, 1f
@@ -437,26 +406,26 @@ generate_coprocessor_routine pie, PIE_COPROC_IDX, pie_enable, pie_save_regs, pie
  * @brief Macros to save and restore the DSP coprocessor registers to and from the given frame
  */
 .macro dsp_save_regs frame=a0
-    csrr    a1,   CSR_ESP_DSP_XACC_L
+    csrr    a1,   CSR_DSP_XACC_L
     sw      a1,   RV_DSP_XACC_L(\frame)
-    csrr    a1,   CSR_ESP_DSP_XACC_H
+    csrr    a1,   CSR_DSP_XACC_H
     sw      a1,   RV_DSP_XACC_H(\frame)
-    csrr    a1,   CSR_ESP_DSP_SAR
+    csrr    a1,   CSR_DSP_SAR
     sw      a1,   RV_DSP_SAR(\frame)
-    csrr    a1,   CSR_ESP_DSP_STATUS
+    csrr    a1,   CSR_DSP_STATUS
     sw      a1,   RV_DSP_STATUS(\frame)
 .endm
 
 
 .macro dsp_restore_regs frame=a0
     lw      a1, RV_DSP_XACC_L(\frame)
-    csrw    CSR_ESP_DSP_XACC_L, a1
+    csrw    CSR_DSP_XACC_L, a1
     lw      a1, RV_DSP_XACC_H(\frame)
-    csrw    CSR_ESP_DSP_XACC_H, a1
+    csrw    CSR_DSP_XACC_H, a1
     lw      a1, RV_DSP_SAR(\frame)
-    csrw    CSR_ESP_DSP_SAR, a1
+    csrw    CSR_DSP_SAR, a1
     lw      a1, RV_DSP_STATUS(\frame)
-    csrw    CSR_ESP_DSP_STATUS, a1
+    csrw    CSR_DSP_STATUS, a1
 .endm
 
 generate_coprocessor_routine dsp, DSP_COPROC_IDX, dsp_enable, dsp_save_regs, dsp_restore_regs
@@ -575,29 +544,6 @@ generate_coprocessor_routine fpu, FPU_COPROC_IDX, fpu_enable, fpu_save_regs, fpu
 
 #endif /* SOC_CPU_COPROC_NUM > 0 */
 
-#if CONFIG_IDF_TARGET_ESP32S31
-
-    /* On the ESP32-S31, the PIE is only available on core 1, so whenever the core 0 uses a PIE instruction, we need to migrate the task to core 1.
-     * If the task ever used the FPU (and is currently the owner), we need to flush the context to the Task's coproc save area. */
-    .extern vPortTaskUsedPIEOnCPU0
-    .global rtos_pie_used_cpu0
-    .type rtos_pie_used_cpu0, @function
-rtos_pie_used_cpu0:
-    /* Task context on core 0 */
-    mv    s0, ra
-    lw    a0, pxCurrentTCBs   // a0 = task
-    mv    a1, sp              // a1 = frame
-    call  vPortTaskUsedPIEOnCPU0
-    /* Returns the context to save the current FPU context, or NULL if the task is not the owner of the FPU on the current core */
-    beqz  a0, rtos_pie_used_cpu0_end
-    /* As a precaution, enable the FPU. It will be restored to the initialize state when exiting
-     * the exception handler (mstatus will be restored) */
-    fpu_enable a1
-    fpu_save_regs a0
-rtos_pie_used_cpu0_end:
-    jr    s0
-    .size rtos_pie_used_cpu0, .-rtos_pie_used_cpu0
-#endif /* CONFIG_IDF_TARGET_ESP32S31 */
 
 /**
  * @brief Get current TCB on current core
@@ -705,7 +651,7 @@ rtos_int_enter:
 
 #if SOC_CPU_HAS_HWLOOP
     /* Check if the current task used the Hardware loop feature, by reading the state */
-    csrr    a1, CSR_ESP_HWLP_STATE
+    csrr    a1, CSR_HWLP_STATE_REG
     addi    a1, a1, -HWLP_DIRTY_STATE
     bnez    a1, 1f
     /* State is dirty! The hardware loop feature was used, save the registers */
@@ -745,7 +691,7 @@ rtos_int_enter:
 rtos_int_enter_end:
     /* Disable the HWLP coprocessor for ISRs */
 #if SOC_CPU_HAS_HWLOOP
-    csrwi   CSR_ESP_HWLP_STATE, HWLP_OFF_STATE
+    csrwi   CSR_HWLP_STATE_REG, HWLP_OFF_STATE
 #endif
 
 #if SOC_CPU_COPROC_NUM > 0
@@ -819,16 +765,16 @@ no_context_switch:
     /* No need to do anything on the FPU side, its state is already saved in `s11` */
 
 #if SOC_CPU_HAS_HWLOOP
-    csrwi   CSR_ESP_HWLP_STATE, HWLP_CLEAN_STATE
+    csrwi   CSR_HWLP_STATE_REG, HWLP_CLEAN_STATE
     /* If the HWLP coprocessor has a hardware bug with its state, manually set the state to DIRTY
      * if it was already dirty before the interrupt, else, keep it to CLEAN */
-#if SOC_CPU_HAS_HWLOOP_STATE_BUG && CONFIG_ESP32P4_REV_MIN_FULL < 300
+#if SOC_CPU_HAS_HWLOOP_STATE_BUG && ESP32P4_REV_MIN_FULL <= 1
     andi    a1, s8, 1 << HWLP_COPROC_IDX
     beqz    a1, 1f
     /* To re-enable the HWLP coprocessor, set the status to DIRTY */
-    csrwi   CSR_ESP_HWLP_STATE, HWLP_DIRTY_STATE
+    csrwi   CSR_HWLP_STATE_REG, HWLP_DIRTY_STATE
 1:
-#endif /* SOC_CPU_HAS_HWLOOP_STATE_BUG && CONFIG_ESP32P4_REV_MIN_FULL < 300 */
+#endif /* SOC_CPU_HAS_HWLOOP_STATE_BUG && ESP32P4_REV_MIN_FULL <= 1 */
 #endif /* SOC_CPU_HAS_HWLOOP */
 
 #if SOC_CPU_HAS_PIE
@@ -888,24 +834,6 @@ restore_stack_pointer:
     lw      sp, 0(a0)
 #endif /* ( configNUM_CORES > 1 ) */
 
-#if CONFIG_RISCV_USER_MODE_TRAPS
-    /* The task being resumed may run in a different privilege mode than the interrupted one,
-     * so the returned mstatus must take the MPP field from the task's own frame. */
-    lw      a1, RV_STK_MSTATUS(sp)          /* a1 = mstatus saved in the frame of the task being resumed */
-    li      a2, MSTATUS_MPP                 /* a2 = MPP field mask */
-    and     a1, a1, a2                      /* a1 = MPP field of the task being resumed */
-    not     a2, a2                          /* a2 = mask of every field except MPP */
-    and     s11, s11, a2                    /* s11 = new mstatus without its MPP field */
-    or      s11, s11, a1                    /* s11 = new mstatus with the MPP field of the task being resumed */
-#endif /* CONFIG_RISCV_USER_MODE_TRAPS */
-
-#if ( configNUM_CORES > 1 )
-    /* Indicate that this CPU has completed startup */
-    la      t1, port_uxCoreStartupDone      /* t1 = &port_uxCoreStartupDone */
-    add     t1, t1, s0                      /* t1 = &port_uxCoreStartupDone[coreID] // s0 contains coreID * 4 */
-    li      a1, 1                           /* a1 = 1 */
-    sw      a1, 0(t1)                       /* port_uxCoreStartupDone[coreID] = 1 */
-#endif /* ( configNUM_CORES > 1 ) */
 
 #if CONFIG_ESP_SYSTEM_HW_STACK_GUARD
     /* esp_hw_stack_guard_set_bounds(pxCurrentTCBs[0]->pxStack,

@@ -22,12 +22,10 @@ SAVE_BIN_SIZE_TH = {
     },
     'disable_nan': {
         'esp32': 29600,
-        'esp32c3': 64750,
         'esp32c5': 31700,
         'esp32c61': 31600,
         'esp32s2': 28000,
-        'esp32s3': 62100,
-        # esp32c2 and esp32c6 do not support NAN
+        # other chips does not support nan
         'default': 0,
     },
 }
@@ -53,7 +51,7 @@ def _get_diff_th(
 )
 @idf_parametrize(
     'target',
-    ['esp32', 'esp32c2', 'esp32c3', 'esp32s2', 'esp32s3', 'esp32c5', 'esp32c6', 'esp32c61', 'esp32s31'],
+    ['esp32', 'esp32c2', 'esp32c3', 'esp32s2', 'esp32s3', 'esp32c5', 'esp32c6', 'esp32c61'],
     indirect=['target'],
 )
 def test_wifi_bin_size_apsta(

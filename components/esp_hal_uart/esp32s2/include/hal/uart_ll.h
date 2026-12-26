@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2015-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2015-2025 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -17,9 +17,6 @@
 #include "soc/system_reg.h"
 #include "soc/dport_reg.h"
 #include "esp_attr.h"
-#include "hal/assert.h"
-
-#define UART_LL_GLITCH_FILT_ONLY_ON_AUTOBAUD            1       // On ESP32-S2, only autobaud can filter glitches. The data UART RX hardware processes is always the one without getting filtered.
 
 // The default fifo depth
 #define UART_LL_FIFO_DEF_LEN  (SOC_UART_FIFO_LEN)
@@ -60,10 +57,6 @@ typedef enum {
     UART_INTR_CMD_CHAR_DET     = (0x1 << 18),
     UART_INTR_WAKEUP           = (0x1 << 19),
 } uart_intr_t;
-
-typedef enum {
-    UART_LL_MEM_LP_MODE_SHUT_DOWN, // force memory low power
-} uart_ll_mem_lp_mode_t;
 
 /**
  * @brief Check if UART is enabled or disabled.
@@ -202,62 +195,6 @@ FORCE_INLINE_ATTR void uart_ll_get_sclk(uart_dev_t *hw, soc_module_clk_t *source
 }
 
 /**
- * @brief  Force UART memory block powered on by software.
- *
- * @param  hw Beginning address of the peripheral registers.
- *
- * @return None.
- */
-FORCE_INLINE_ATTR void uart_ll_mem_force_power_on(uart_port_t uart_num)
-{
-    uart_dev_t *hw = UART_LL_GET_HW(uart_num);
-    hw->mem_conf.force_pd = 0;
-    hw->mem_conf.force_pu = 1;
-}
-
-/**
- * @brief  Force UART memory block in low power by software.
- *
- * @param  hw Beginning address of the peripheral registers.
- *
- * @return None.
- */
-FORCE_INLINE_ATTR void uart_ll_mem_force_low_power(uart_port_t uart_num)
-{
-    uart_dev_t *hw = UART_LL_GET_HW(uart_num);
-    hw->mem_conf.force_pu = 0;
-    hw->mem_conf.force_pd = 1;
-}
-
-/**
- * @brief  Control UART memory block by PMU logic.
- *
- * @param  hw Beginning address of the peripheral registers.
- *
- * @return None.
- */
-FORCE_INLINE_ATTR void uart_ll_mem_power_by_pmu(uart_port_t uart_num)
-{
-    uart_dev_t *hw = UART_LL_GET_HW(uart_num);
-    hw->mem_conf.force_pd = 0;
-    hw->mem_conf.force_pu = 0;
-}
-
-/**
- * @brief  Set UART memory low power mode in low power stage.
- *
- * @param  hw Beginning address of the peripheral registers.
- * @param  mode UART memory low power mode.
- *
- * @return None.
- */
-FORCE_INLINE_ATTR void uart_ll_mem_set_low_power_mode(uart_port_t uart_num, uart_ll_mem_lp_mode_t mode)
-{
-    HAL_ASSERT(mode == UART_LL_MEM_LP_MODE_SHUT_DOWN);
-    (void)uart_num;
-}
-
-/**
  * @brief  Configure the baud-rate.
  *
  * @param  hw Beginning address of the peripheral registers.
@@ -298,24 +235,6 @@ FORCE_INLINE_ATTR uint32_t uart_ll_get_baudrate(uart_dev_t *hw, uint32_t sclk_fr
     typeof(hw->clk_div) div_reg;
     div_reg.val = hw->clk_div.val;
     return ((sclk_freq << 4)) / ((div_reg.div_int << 4) | div_reg.div_frag);
-}
-
-/**
- * @brief  Set the UART glitch filter threshold. Any high pulse lasting shorter than this value will be ignored when the filter is enabled.
- *
- * @param  hw Beginning address of the peripheral registers.
- * @param  glitch_filt_thrd The glitch filter threshold to be set (unit: ns)
- * @param  sclk_freq Frequency of the clock source of UART, in Hz.
- */
-FORCE_INLINE_ATTR void uart_ll_set_glitch_filt_thrd(uart_dev_t *hw, uint32_t glitch_filt_thrd, uint32_t sclk_freq)
-{
-    uint32_t clk_cycles = 0;
-    if (glitch_filt_thrd > 0) {
-        uint32_t ref_clk_freq = sclk_freq; // no pre-divider
-        clk_cycles = ((uint64_t)glitch_filt_thrd * ref_clk_freq + 1000000000 - 1) / 1000000000; // round up to always filter something
-        HAL_ASSERT(clk_cycles <= UART_GLITCH_FILT_V);
-    }
-    HAL_FORCE_MODIFY_U32_REG_FIELD(hw->auto_baud, glitch_filt, clk_cycles);
 }
 
 /**
@@ -825,9 +744,9 @@ FORCE_INLINE_ATTR void uart_ll_set_mode_rs485_half_duplex(uart_dev_t *hw)
 {
     // Enable receiver, sw_rts = 1  generates low level on RTS pin
     hw->conf0.sw_rts = 1;
-    // No receiving while transmitting, this automatically remove echo
+    // Must be set to 0 to automatically remove echo
     hw->rs485_conf.tx_rx_en = 0;
-    // Allow transmitting while receiving, this is to avoid collision
+    // This is to void collision
     hw->rs485_conf.rx_busy_tx_en = 1;
     hw->conf0.irda_en = 0;
     hw->rs485_conf.en = 1;
@@ -843,8 +762,7 @@ FORCE_INLINE_ATTR void uart_ll_set_mode_rs485_half_duplex(uart_dev_t *hw)
 FORCE_INLINE_ATTR void uart_ll_set_mode_collision_detect(uart_dev_t *hw)
 {
     hw->conf0.irda_en = 0;
-    // Enable full-duplex mode
-    // Allow receiving while transmitting, so that collision can be detected
+    // Transmitters output signal loop back to the receivers input signal
     hw->rs485_conf.tx_rx_en = 1 ;
     // Transmitter should send data when the receiver is busy
     hw->rs485_conf.rx_busy_tx_en = 1;
@@ -896,21 +814,6 @@ FORCE_INLINE_ATTR void uart_ll_set_mode(uart_dev_t *hw, uart_mode_t mode)
         uart_ll_set_mode_irda(hw);
         break;
     }
-}
-
-/**
- * @brief  Enable the RS485 turnaround delay.
- *
- * @param  hw Beginning address of the peripheral registers.
- * @param  before_start_bit True to add a turnaround delay of one cycle before the start bit.
- * @param  after_stop_bit True to add a turnaround delay of one cycle after the stop bit.
- *
- * @return None.
- */
-FORCE_INLINE_ATTR void uart_ll_enable_rs485_turnaround_delay(uart_dev_t *hw, bool before_start_bit, bool after_stop_bit)
-{
-    hw->rs485_conf.dl0_en = before_start_bit;
-    hw->rs485_conf.dl1_en = after_stop_bit;
 }
 
 /**
@@ -1082,20 +985,6 @@ FORCE_INLINE_ATTR uint16_t uart_ll_max_tout_thrd(uart_dev_t *hw)
 FORCE_INLINE_ATTR void uart_ll_set_autobaud_en(uart_dev_t *hw, bool enable)
 {
     hw->auto_baud.en = enable ? 1 : 0;
-}
-
-/**
- * @brief  Enable or disable the UART glitch filter
- *
- * @param  hw Beginning address of the peripheral registers.
- * @param  enable True to enable the filter, False to disable the filter
- */
-FORCE_INLINE_ATTR void uart_ll_enable_glitch_filt(uart_dev_t *hw, bool enable)
-{
-    // No such register on ESP32-S2 to independently enable or disable the glitch filter
-    // Glitch filter is coupled with auto baudrate detection
-    (void)hw;
-    (void)enable;
 }
 
 /**

@@ -406,7 +406,6 @@ static int sae_derive_pwe_ecc(struct sae_data *sae, const u8 *addr1,
 	    crypto_bignum_to_bin(y, x_y + SAE_MAX_ECC_PRIME_LEN,
 				 SAE_MAX_ECC_PRIME_LEN, prime_len) < 0) {
 		wpa_printf(MSG_DEBUG, "SAE: Could not solve y");
-		res = -1;
 		goto fail;
 	}
 
@@ -1821,23 +1820,17 @@ static void sae_parse_commit_token(struct sae_data *sae, const u8 **pos,
 
 
 static void sae_parse_token_container(struct sae_data *sae,
-				      const u8 **pos, const u8 *end,
+				      const u8 *pos, const u8 *end,
 				      const u8 **token, size_t *token_len)
 {
-	const u8 *epos = *pos;
-
 	wpa_hexdump(MSG_DEBUG, "SAE: Possible elements at the end of the frame",
-		    epos, end - epos);
-	if (!sae_is_token_container_elem(epos, end))
+		    pos, end - pos);
+	if (!sae_is_token_container_elem(pos, end))
 		return;
-	if (token)
-		*token = epos + 3;
-	if (token_len)
-		*token_len = epos[1] - 1;
+	*token = pos + 3;
+	*token_len = pos[1] - 1;
 	wpa_hexdump(MSG_DEBUG, "SAE: Anti-Clogging Token (in container)",
-		    epos + 3, epos[1] - 1);
-	/* Step over the container so a following AKM Suite Selector is found */
-	*pos = epos + 2 + epos[1];
+		    *token, *token_len);
 }
 
 
@@ -2160,7 +2153,7 @@ u16 sae_parse_commit(struct sae_data *sae, const u8 *data, size_t len,
 
 	/* Optional Anti-Clogging Token Container element */
 	if (h2e)
-		sae_parse_token_container(sae, &pos, end, token, token_len);
+		sae_parse_token_container(sae, pos, end, token, token_len);
 
 	/* Conditional AKM Suite Selector element */
 	if (h2e) {
@@ -2183,12 +2176,6 @@ u16 sae_parse_commit(struct sae_data *sae, const u8 *data, size_t len,
 		    RSN_AUTH_KEY_MGMT_SAE_EXT_KEY) {
 			sae->akmp = WPA_KEY_MGMT_SAE_EXT_KEY;
 		}
-#ifdef CONFIG_IEEE80211R
-		else if (sae->peer_akm_suite_selector ==
-			 RSN_AUTH_KEY_MGMT_FT_SAE_EXT_KEY) {
-			sae->akmp = WPA_KEY_MGMT_FT_SAE_EXT_KEY;
-		}
-#endif /* CONFIG_IEEE80211R */
 	}
 
 	/*
@@ -2278,11 +2265,8 @@ static int sae_cn_confirm_ecc(struct sae_data *sae, const u8 *sc,
 		return ESP_FAIL;
 	}
 
-	if (sae_cn_confirm(sae, sc, scalar1, element_b1,
-			   2 * sae->tmp->prime_len, scalar2,
-			   element_b2, 2 * sae->tmp->prime_len,
-			   confirm) < 0)
-		return ESP_FAIL;
+	sae_cn_confirm(sae, sc, scalar1, element_b1, 2 * sae->tmp->prime_len,
+		      scalar2, element_b2, 2 * sae->tmp->prime_len, confirm);
 	return ESP_OK;
 }
 
@@ -2320,12 +2304,8 @@ int sae_write_confirm(struct sae_data *sae, struct wpabuf *buf)
 	const u8 *sc;
 	size_t hash_len;
 
-	if (!sae->tmp || !sae->tmp->own_commit_scalar ||
-	    !sae->peer_commit_scalar) {
-		wpa_printf(MSG_INFO, "%s: No own/peer scalar available",
-			   __func__);
+	if (sae->tmp == NULL)
 		return ESP_FAIL;
-	}
 
 	hash_len = sae->tmp->kck_len;
 

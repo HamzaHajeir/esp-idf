@@ -102,7 +102,6 @@ PRIVATE OI_STATUS FindSyncword(OI_CODEC_SBC_DECODER_CONTEXT *context,
 
 static OI_STATUS DecodeBody(OI_CODEC_SBC_DECODER_CONTEXT *context,
                             const OI_BYTE *bodyData,
-                            OI_UINT32 bodyBytes,
                             OI_INT16 *pcmData,
                             OI_UINT32 *pcmBytes,
                             OI_BOOL allowPartial)
@@ -126,7 +125,6 @@ static OI_STATUS DecodeBody(OI_CODEC_SBC_DECODER_CONTEXT *context,
     }
 
     if (context->bufferedBlocks == 0) {
-        bs.end = bodyData + bodyBytes;
         TRACE(("Reading scalefactors"));
         OI_SBC_ReadScalefactors(&context->common, bodyData, &bs);
 
@@ -218,7 +216,7 @@ PRIVATE OI_STATUS internal_DecodeRaw(OI_CODEC_SBC_DECODER_CONTEXT *context,
      * Decode the SBC data. Pass TRUE to DecodeBody to allow partial decoding of
      * tones.
      */
-    status = DecodeBody(context, *frameData, bodyLen, pcmData, pcmBytes, TRUE);
+    status = DecodeBody(context, *frameData, pcmData, pcmBytes, TRUE);
     if (OI_SUCCESS(status) || status == OI_CODEC_SBC_PARTIAL_DECODE) {
         *frameData += bodyLen;
         *frameBytes -= bodyLen;
@@ -324,7 +322,7 @@ OI_STATUS OI_CODEC_SBC_DecodeFrame(OI_CODEC_SBC_DECODER_CONTEXT *context,
      * stream, so pass FALSE to decode body to have it enforce the old rule that
      * you have to decode a whole packet at a time.
      */
-    status = DecodeBody(context, *frameData + SBC_HEADER_LEN, framelen - SBC_HEADER_LEN, pcmData, pcmBytes, FALSE);
+    status = DecodeBody(context, *frameData + SBC_HEADER_LEN, pcmData, pcmBytes, FALSE);
     if (OI_SUCCESS(status)) {
         *frameData += framelen;
         *frameBytes -= framelen;
@@ -388,7 +386,7 @@ OI_UINT8 OI_CODEC_SBC_FrameCount(OI_BYTE  *frameData,
         }
 
         /* Extract and translate required fields from Header */
-        subbands = mode = blocks = frameData[1];
+        subbands = mode = blocks = frameData[1];;
         mode = (mode & (BIT3 | BIT2)) >> 2;
         blocks = block_values[(blocks & (BIT5 | BIT4)) >> 4];
         subbands = band_values[(subbands & BIT0)];

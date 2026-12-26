@@ -57,7 +57,7 @@ See :example:`cxx/pthread` for an example of creating threads in C++. Specifical
 Exception Handling
 ------------------
 
-Support for C++ Exceptions in ESP-IDF is disabled by default, but can be enabled using the :menuitem:`CONFIG_COMPILER_CXX_EXCEPTIONS` option.
+Support for C++ Exceptions in ESP-IDF is disabled by default, but can be enabled using the :ref:`CONFIG_COMPILER_CXX_EXCEPTIONS` option.
 
 If an exception is thrown, but there is no ``catch`` block, the program is terminated by the ``abort`` function, and the backtrace is printed. See :doc:`fatal-errors` for more information about backtraces.
 
@@ -72,7 +72,7 @@ Enabling exception handling normally increases application binary size by a few 
 
 Additionally, it may be necessary to reserve some amount of RAM for the exception emergency memory pool. Memory from this pool is used if it is not possible to allocate an exception object from the heap.
 
-The amount of memory in the emergency pool can be set using the :menuitem:`CONFIG_COMPILER_CXX_EXCEPTIONS_EMG_POOL_SIZE` variable.
+The amount of memory in the emergency pool can be set using the :ref:`CONFIG_COMPILER_CXX_EXCEPTIONS_EMG_POOL_SIZE` variable.
 
 Some additional stack memory (around 200 bytes) is also used if and only if a C++ Exception is actually thrown, because it requires calling some functions from the top of the stack to initiate exception handling.
 
@@ -89,29 +89,11 @@ If an exception is thrown, the run time of the code that unwinds the stack is or
 Runtime Type Information (RTTI)
 -------------------------------
 
-Support for RTTI in ESP-IDF is disabled by default, but can be enabled using :menuitem:`CONFIG_COMPILER_CXX_RTTI` option.
+Support for RTTI in ESP-IDF is disabled by default, but can be enabled using :ref:`CONFIG_COMPILER_CXX_RTTI` option.
 
 Enabling this option compiles all C++ files with RTTI support enabled, which allows using ``dynamic_cast`` conversion and ``typeid`` operator. Enabling this option typically increases the binary size by tens of kB.
 
 See :example:`cxx/rtti` for an example of using RTTI in ESP-IDF. Specifically, this example demonstrates how to use the RTTI feature in ESP-IDF, enabling compile time support for RTTI, and showing how to print demangled type names of objects and functions, and how dynamic_cast behaves with objects of two classes derived from a common base class.
-
-.. _cplusplus_static_destructors:
-
-Static Object Destructors
--------------------------
-
-When building with GCC, ESP-IDF compiles C++ code with ``-fuse-cxa-atexit``, so by default, objects with static storage duration that have a non-trivial destructor, including function-local ``static`` objects, register their destructors with ``__cxa_atexit()`` when they are constructed. With newlib, ``exit()`` runs these destructors and then aborts. With picolibc, the default C library, ``exit()`` aborts without running them. :cpp:func:`esp_restart` never runs them.
-
-An application that does not rely on ``exit()`` running these destructors can disable :menuitem:`CONFIG_COMPILER_CXX_STATIC_DESTRUCTORS` so that they are not registered. This can save static RAM, depending on the C library and on whether anything else calls ``atexit()``:
-
-- With picolibc, ~380 bytes (the libc exit handler table) if nothing else calls ``atexit()`` or ``on_exit()``; otherwise nothing.
-- With newlib, ~420 bytes if nothing else calls ``atexit()``; otherwise ~260 bytes.
-
-This includes calls from libstdc++ itself, for example when a ``thread_local`` object has a destructor or when ``iostream`` is used.
-
-With the option disabled, destructors of ``thread_local`` objects still run when their thread exits.
-
-This option is only available with the GCC toolchain. Clang builds use ``-fno-use-cxa-atexit``.
 
 .. _cplusplus_filesystem:
 

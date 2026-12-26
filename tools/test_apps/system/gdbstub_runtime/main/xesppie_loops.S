@@ -4,8 +4,6 @@
  * SPDX-License-Identifier: Unlicense OR CC0-1.0
  */
 
-#include "riscv/csr_esp.h"
-
 #define DEBUG_OUTPUT 0
 #define LOOP_COUNT 3
 
@@ -35,7 +33,7 @@ test_xesppie_loops:
 
 test_loop_start:
     esp.lp.setup 0, t0, test_loop_end
-    csrr    a1, CSR_ESP_LOOP0_COUNT
+    csrr    a1, 0x7C8
 #if DEBUG_OUTPUT
     mv      a0, s0
     call    ets_printf

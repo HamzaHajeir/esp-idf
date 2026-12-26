@@ -1,20 +1,17 @@
 #!/usr/bin/env python
-# SPDX-FileCopyrightText: 2022-2026 Espressif Systems (Shanghai) CO LTD
+# SPDX-FileCopyrightText: 2022-2025 Espressif Systems (Shanghai) CO LTD
 # SPDX-License-Identifier: Apache-2.0
 import argparse
 import os
 import re
-import subprocess
 import sys
-import tomllib
 from collections import defaultdict
 from pathlib import Path
 
+import yaml
 from idf_build_apps import App
 from idf_build_apps import find_apps
 from idf_build_apps.constants import SUPPORTED_TARGETS
-from idf_build_apps.manifest.manifest import Manifest
-from idf_build_apps.manifest.manifest import SwitchClause
 from idf_ci_utils import IDF_PATH
 from idf_ci_utils import idf_relpath
 from rich.console import Console
@@ -23,9 +20,6 @@ from rich.table import Table
 # | Supported Target | ... |
 # | ---------------- | --- |
 SUPPORTED_TARGETS_TABLE_REGEX = re.compile(r'^\|\s*Supported Targets.+$\n^\|(?:\s*|-).+$\n?', re.MULTILINE)
-
-# same as idf-ci default `component_mapping_regexes`
-COMPONENT_MAPPING_REGEX = re.compile(r'/(?:common_)?components/(.+?)/')
 
 USUAL_TO_FORMAL = {
     'esp32': 'ESP32',
@@ -45,10 +39,6 @@ USUAL_TO_FORMAL = {
 }
 
 FORMAL_TO_USUAL = {v: k for k, v in USUAL_TO_FORMAL.items()}
-
-# Targets under bringup: suppress check-test-scripts warnings for these.
-# Reset to [] once bringup is complete.
-BYPASS_CHECK_TEST_TARGETS: list[str] = []
 
 
 def print_diff_table(
@@ -232,10 +222,6 @@ def get_grouped_cases(paths: list[str]) -> dict[str, dict[str, set[str]]]:
 
     grouped_cases = {}
     for case in pytest_cases:
-        # disabled cases are kept by `--collect-only`, but never run
-        if case.is_disabled:
-            continue
-
         for pytest_app in case.apps:
             app_dir = idf_relpath(pytest_app.path)
             if app_dir not in grouped_cases:
@@ -265,30 +251,26 @@ def check_test_scripts(
         if app_dir not in grouped_cases:
             continue
 
-        # targets the manifest allows this app to be built for
-        build_targets = {
-            target
-            for app in apps
-            for target in (
-                App.MANIFEST.enable_build_targets(app_dir)
-                + App.MANIFEST.enable_build_targets(app_dir, config_name=app.config_name)
-            )
-        }
+        # manifest defined ones
+        manifest_targets = sorted(
+            {
+                target
+                for app in apps
+                for target in (
+                    App.MANIFEST.enable_test_targets(app_dir)
+                    + App.MANIFEST.enable_test_targets(app_dir, config_name=app.config_name)
+                )
+            }
+        )
+        actual_targets = sorted(grouped_cases[app_dir]['targets'])
 
-        # targets that have a pytest case defined
-        defined_targets = set(grouped_cases[app_dir]['targets'])
-
-        missing_builds = defined_targets - build_targets - set(bypass_targets or [])
-        if not missing_builds:
+        if manifest_targets == actual_targets:
+            continue
+        if not ((set(manifest_targets) ^ set(actual_targets)) - set(bypass_targets or [])):
             continue
 
-        print(f'Test case without a build!!!: {app_dir}')
-        print_diff_table(sorted(build_targets), sorted(defined_targets), 'Manifest', 'Test Scripts', bypass_targets)
-        print(
-            f'Target(s) {sorted(missing_builds)} have test cases defined for {app_dir}, '
-            f'but the manifest does NOT build the app for them, so those tests can never run! '
-            f'Either enable the target in the manifest, or drop it from the test.'
-        )
+        print(f'Test target MISMATCH!!!: {app_dir}')
+        print_diff_table(manifest_targets, actual_targets, 'Manifest', 'Test Scripts', bypass_targets)
         print(f'Corresponding manifest file: {App.MANIFEST.most_suitable_rule(app_dir).by_manifest_file}')
         print('Corresponding test scripts:')
         for script_path in grouped_cases[app_dir]['script_paths']:
@@ -308,69 +290,6 @@ def check_test_scripts(
     sys.exit(exit_code)
 
 
-def get_mappable_components() -> set[str]:
-    """
-    Component names that idf-ci can derive from a modified file path, mirroring its default
-    `component_mapping_regexes` and `component_mapping_exclude_regexes`.
-    """
-    output = subprocess.check_output(['git', 'ls-files'], cwd=IDF_PATH, text=True)
-    components = set()
-    for file in output.splitlines():
-        file = '/' + file
-        if '/test_apps/' in file:
-            continue
-        match = COMPONENT_MAPPING_REGEX.search(file)
-        if match:
-            components.add(match.group(1))
-
-    return components
-
-
-def check_depends_components() -> None:
-    """
-    A `depends_components` entry that no modified file can map to never triggers the app, and the
-    app silently loses coverage. Typical causes are typos and renamed/split components.
-    """
-    known_components = get_mappable_components()
-    with open(os.path.join(IDF_PATH, '.idf_build_apps.toml'), 'rb') as f:
-        common_components = tomllib.load(f)['common_components']
-    manifest_files = subprocess.check_output(
-        ['git', 'ls-files', '*.build-test-rules.yml'], cwd=IDF_PATH, text=True
-    ).splitlines()
-
-    exit_code = 0
-    for component in sorted(set(common_components) - known_components):
-        print(f'.idf_build_apps.toml: unknown component "{component}" in common_components')
-        exit_code = 1
-
-    for manifest_file in sorted(manifest_files):
-        manifest = Manifest.from_file(
-            os.path.join(IDF_PATH, manifest_file), root_path=IDF_PATH, common_components=common_components
-        )
-        # rules often share an anchor, so report each unknown component once per manifest file
-        unknown: dict[str, list[str]] = defaultdict(list)
-        for rule in manifest.rules:
-            depends_components = rule.depends_components
-            if isinstance(depends_components, SwitchClause):
-                depends_components = [
-                    c for content in depends_components.contents for c in content
-                ] + depends_components.default_clause
-
-            for component in set(depends_components) - known_components:
-                unknown[component].append(idf_relpath(rule.folder))
-
-        for component, folders in sorted(unknown.items()):
-            print(f'{manifest_file}: unknown component "{component}", used by: {", ".join(sorted(folders))}')
-            exit_code = 1
-
-    if exit_code != 0:
-        print('')
-        print('"depends_components" entries must match a component directory in this repository.')
-        print('Managed components and misspelled names never match a modified file, so they never trigger the app.')
-
-    sys.exit(exit_code)
-
-
 if __name__ == '__main__':
     if 'CI_JOB_ID' not in os.environ:
         os.environ['CI_JOB_ID'] = 'fake'  # this is a CI script
@@ -380,15 +299,22 @@ if __name__ == '__main__':
 
     readme_parser = action.add_parser('check-readmes')
     readme_parser.add_argument('paths', nargs='+', help='check under paths')
+    readme_parser.add_argument(
+        '-c',
+        '--config',
+        default=os.path.join(IDF_PATH, '.gitlab', 'ci', 'default-build-test-rules.yml'),
+        help='config file',
+    )
 
     test_parser = action.add_parser('check-test-scripts')
     test_parser.add_argument('paths', nargs='+', help='check under paths')
-
-    action.add_parser('check-depends-components')
+    test_parser.add_argument(
+        '-c',
+        '--config',
+        default=os.path.join(IDF_PATH, '.gitlab', 'ci', 'default-build-test-rules.yml'),
+        help='config file',
+    )
     arg = parser.parse_args()
-
-    if arg.action == 'check-depends-components':
-        check_depends_components()
 
     check_dirs = set()
 
@@ -410,13 +336,21 @@ if __name__ == '__main__':
 
     if check_all:
         check_dirs = {IDF_PATH}
+        _exclude_dirs = [
+            os.path.join(IDF_PATH, 'tools', 'test_build_system', 'build_test_app'),
+            os.path.join(IDF_PATH, 'tools', 'test_build_system', 'buildv2_test_app'),
+            os.path.join(IDF_PATH, 'tools', 'templates', 'sample_project'),
+        ]
+    else:
+        _exclude_dirs = [os.path.join(IDF_PATH, 'tools', 'templates', 'sample_project')]
 
-    _exclude_dirs = [
-        os.path.join(IDF_PATH, 'tools', 'test_build_system'),
-        os.path.join(IDF_PATH, 'tools', 'templates', 'sample_project'),
-        os.path.join(IDF_PATH, 'tools', 'templates', 'sample_project_cpp'),
-        os.path.join(IDF_PATH, 'tools', 'cmakev2', 'test'),
-    ]
+    _bypass_targets: list[str] = []
+    if arg.config:
+        with open(arg.config) as fr:
+            configs = yaml.safe_load(fr)
+
+        if configs:
+            _bypass_targets = configs.get('bypass_check_test_targets') or []
 
     os.environ.update(
         {
@@ -435,5 +369,5 @@ if __name__ == '__main__':
         check_test_scripts(
             list(check_dirs),
             _exclude_dirs,
-            bypass_targets=BYPASS_CHECK_TEST_TARGETS,
+            bypass_targets=_bypass_targets,
         )

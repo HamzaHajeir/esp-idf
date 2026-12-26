@@ -22,15 +22,10 @@ function(__generate_gdbinit)
     set(gdbinit_py_extensions
         "# Add Python GDB extensions\n"
         "python\n"
-        "import sys\n"
         "try:\n"
         "    import freertos_gdb\n"
         "except ModuleNotFoundError:\n"
-        "    print('warning: python extension \"freertos_gdb\" not found.', file=sys.stderr)\n"
-        "try:\n"
-        "    import idf_drivers_gdb\n"
-        "except ModuleNotFoundError:\n"
-        "    print('warning: python extension \"idf_drivers_gdb\" not found.', file=sys.stderr)\n"
+        "    print('warning: python extension \"freertos_gdb\" not found.')\n"
         "end\n")
 
     # Define paths
@@ -38,9 +33,8 @@ function(__generate_gdbinit)
     set(symbols_gdbinit_path ${gdbinit_dir}/symbols)
     set(py_extensions_gdbinit_path ${gdbinit_dir}/py_extensions)
     set(connect_gdbinit_path ${gdbinit_dir}/connect)
-    # EXECUTABLE is a CMake target name; the on-disk elf is EXECUTABLE_NAME + ".elf".
-    idf_build_get_property(PROJECT_EXECUTABLE_NAME EXECUTABLE_NAME)
-    set(application_elf ${BUILD_DIR}/${PROJECT_EXECUTABLE_NAME}.elf)
+    idf_build_get_property(PROJECT_EXECUTABLE EXECUTABLE)
+    set(application_elf ${BUILD_DIR}/${PROJECT_EXECUTABLE})
 
     file(MAKE_DIRECTORY ${gdbinit_dir})
 
@@ -75,7 +69,7 @@ function(__generate_gdbinit)
     file(WRITE ${gdbinit_dir}/gdbinit "source ${symbols_gdbinit_path}\n")
     file(APPEND ${gdbinit_dir}/gdbinit "source ${connect_gdbinit_path}\n")
 
-    # __generate_prefix_map() in compiler_options.cmake writes the prefix_map gdbinit file.
+    # NOTE: prefix_map gbinit file generates by prefix_map.cmake file
     idf_build_set_property(GDBINIT_FILES_SYMBOLS ${symbols_gdbinit_path})
     idf_build_set_property(GDBINIT_FILES_PY_EXTENSIONS ${py_extensions_gdbinit_path})
     idf_build_set_property(GDBINIT_FILES_CONNECT ${connect_gdbinit_path})

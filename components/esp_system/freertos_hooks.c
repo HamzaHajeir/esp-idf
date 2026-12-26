@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2015-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2015-2024 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -8,39 +8,15 @@
 #include <stdlib.h>
 #include <stdbool.h>
 #include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
-#if CONFIG_FREERTOS_IDLE_SHOULD_YIELD
-#include "esp_private/freertos_idf_additions_priv.h"
-#endif
 #include "esp_attr.h"
 #include "esp_freertos_hooks.h"
-
-#include "sdkconfig.h"
 #include "esp_cpu.h"
 
-// Strong definitions in esp_pm/pm_impl.c override these weak defaults at
-// link time when esp_pm is in the build. Declared locally to avoid an
-// esp_system -> esp_pm dependency.
-void __attribute__((weak)) esp_pm_impl_idle_hook(void);
-void __attribute__((weak)) esp_pm_impl_waiti(void);
-#if CONFIG_PM_TICKLESS_IDLE_WAITI
-bool __attribute__((weak)) esp_pm_impl_tickless_waiti(void);
-#endif
+#include "sdkconfig.h"
 
-void __attribute__((weak)) esp_pm_impl_idle_hook(void)
-{
-}
-
-void __attribute__((weak)) esp_pm_impl_waiti(void)
-{
-    esp_cpu_wait_for_intr();
-}
-
-#if CONFIG_PM_TICKLESS_IDLE_WAITI
-bool __attribute__((weak)) esp_pm_impl_tickless_waiti(void)
-{
-    return false;
-}
+#if CONFIG_PM_ENABLE
+#include "esp_pm.h"
+#include "esp_private/pm_impl.h"
 #endif
 
 //We use just a static array here because it's not expected many components will need
@@ -64,42 +40,24 @@ void esp_vApplicationTickHook(void)
 
 void esp_vApplicationIdleHook(void)
 {
-    int core = xPortGetCoreID();
-
-#if CONFIG_PM_TICKLESS_IDLE_WAITI
-    /* Two-phase WAITI: plan is armed in vApplicationSleep(); execute it here (kernel lock free). */
-    if (esp_pm_impl_tickless_waiti()) {
-        return;
-    }
-#endif
-
     bool can_go_idle = true;
+    int core = xPortGetCoreID();
     for (int n = 0; n < MAX_HOOKS; n++) {
         if (idle_cb[core][n] != NULL && !idle_cb[core][n]()) {
             can_go_idle = false;
         }
     }
-
-#if CONFIG_FREERTOS_IDLE_SHOULD_YIELD
-    /* Give the CPU to the other tasks at the idle priority that are ready on this core, and do not wait for an
-     * interrupt: when the idle task gets the CPU back (end of a time slice, or preemption by a higher priority task),
-     * the idle loop runs again and checks again. */
-    if (xTaskIdlePriorityTaskReady()) {
-        /* With CONFIG_PM_ENABLE, the idle task may have released the RTOS PM lock (before or after a WFI). Yield
-         * through an interrupt, so that the interrupt entry takes the lock back, or the task would run at the minimum
-         * CPU frequency until the next interrupt. On Xtensa, taskYIELD() switches tasks directly, and
-         * portYIELD_WITHIN_API() uses the cross-core interrupt. On RISC-V both yield through an interrupt. */
-        portYIELD_WITHIN_API();
-        can_go_idle = false;
-    }
-#endif
-
     if (!can_go_idle) {
         return;
     }
 
+#ifdef CONFIG_PM_ENABLE
     esp_pm_impl_idle_hook();
     esp_pm_impl_waiti();
+#else
+    esp_cpu_wait_for_intr();
+#endif
+
 }
 
 esp_err_t esp_register_freertos_idle_hook_for_cpu(esp_freertos_idle_cb_t new_idle_cb, UBaseType_t cpuid)

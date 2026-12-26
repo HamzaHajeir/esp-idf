@@ -12,12 +12,6 @@ endif()
 
 set(srcs "cpu_start.c" "panic_handler.c" "esp_system_chip.c")
 
-if(CONFIG_CACHE_ARBITER_LIVELOCK_FIX)
-    list(APPEND srcs "cache_arbiter_livelock_workaround.c")
-    # Force the linker to pull the static PRE_APP_MAIN event registration from the archive.
-    target_link_libraries(${COMPONENT_LIB} INTERFACE "-u esp_cache_arbiter_livelock_workaround_include")
-endif()
-
 if(NOT CONFIG_APP_BUILD_TYPE_PURE_RAM_APP)
     list(APPEND srcs "image_process.c")
 endif()
@@ -49,10 +43,6 @@ elseif(CONFIG_IDF_TARGET_ARCH_RISCV)
                      "arch/riscv/panic_arch.c"
                      "arch/riscv/debug_helpers.c"
                      "arch/riscv/debug_stubs.c")
-endif()
-
-if(CONFIG_ESP_SYSTEM_MEMPROT AND CONFIG_ESP_SYSTEM_MEMPROT_PMS AND NOT CONFIG_IDF_TARGET_ESP32S2)
-    list(APPEND srcs "panic_memprot.c")
 endif()
 
 add_prefix(srcs "${CMAKE_CURRENT_LIST_DIR}/" ${srcs})

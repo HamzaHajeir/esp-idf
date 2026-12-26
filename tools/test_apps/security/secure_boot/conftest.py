@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2022-2026 Espressif Systems (Shanghai) CO LTD
+# SPDX-FileCopyrightText: 2022-2025 Espressif Systems (Shanghai) CO LTD
 # SPDX-License-Identifier: Apache-2.0
 # pylint: disable=W0621  # redefined-outer-name
 import os
@@ -108,20 +108,10 @@ class FpgaSerial(IdfSerial):
 class FpgaDut(IdfDut):
     SECURE_BOOT_EN_KEY = None  # type: str
     SECURE_BOOT_EN_VAL = 0
-    # Targets that support Secure Boot using ECDSA-P384 need SECURE_BOOT_SHA384_EN burned as
-    # well, otherwise the ROM verifies the image with SHA-256 and reports a digest mismatch.
-    # The bootloader burns it at secure_boot_secure_features.c, so the test helper that
-    # emulates the burn has to do the same.
-    SECURE_BOOT_SHA384_EN_KEY = None  # type: str
 
     def __init__(self, *args, **kwargs) -> None:  # type: ignore
         super().__init__(*args, **kwargs)
         self.efuse_reset_port = efuse_reset_port
-
-    def secure_boot_burn_en_bit(self) -> None:
-        if self.SECURE_BOOT_SHA384_EN_KEY and self.app.sdkconfig.get('SECURE_BOOT_ECDSA_KEY_LEN_384_BITS'):
-            self.serial.burn_efuse(self.SECURE_BOOT_SHA384_EN_KEY, 1)
-        self.serial.burn_efuse(self.SECURE_BOOT_EN_KEY, self.SECURE_BOOT_EN_VAL)
 
 
 class Esp32c3FpgaDut(FpgaDut):
@@ -132,6 +122,9 @@ class Esp32c3FpgaDut(FpgaDut):
 
     def burn_wafer_version(self) -> None:
         self.serial.burn_efuse(self.WAFER_VERSION, self.WAFER_VERSION_VAL)
+
+    def secure_boot_burn_en_bit(self) -> None:
+        self.serial.burn_efuse(self.SECURE_BOOT_EN_KEY, self.SECURE_BOOT_EN_VAL)
 
     def secure_boot_burn_digest(self, digest: str, key_index: int = 0, block: int = 0) -> None:
         self.serial.burn_efuse_key_digest(digest, f'SECURE_BOOT_DIGEST{key_index}', f'BLOCK_KEY{block}')
@@ -146,6 +139,9 @@ class Esp32s3FpgaDut(FpgaDut):
     def burn_wafer_version(self) -> None:
         self.serial.burn_efuse(self.WAFER_VERSION, self.WAFER_VERSION_VAL)
 
+    def secure_boot_burn_en_bit(self) -> None:
+        self.serial.burn_efuse(self.SECURE_BOOT_EN_KEY, self.SECURE_BOOT_EN_VAL)
+
     def secure_boot_burn_digest(self, digest: str, key_index: int = 0, block: int = 0) -> None:
         self.serial.burn_efuse_key_digest(digest, f'SECURE_BOOT_DIGEST{key_index}', f'BLOCK_KEY{block}')
 
@@ -157,6 +153,9 @@ class Esp32p4FpgaDut(FpgaDut):
     def burn_wafer_version(self) -> None:
         pass
 
+    def secure_boot_burn_en_bit(self) -> None:
+        self.serial.burn_efuse(self.SECURE_BOOT_EN_KEY, self.SECURE_BOOT_EN_VAL)
+
     def secure_boot_burn_digest(self, digest: str, key_index: int = 0, block: int = 0) -> None:
         self.serial.burn_efuse_key_digest(digest, f'SECURE_BOOT_DIGEST{key_index}', f'BLOCK_KEY{block}')
 
@@ -164,10 +163,12 @@ class Esp32p4FpgaDut(FpgaDut):
 class Esp32c5FpgaDut(FpgaDut):
     SECURE_BOOT_EN_KEY = 'SECURE_BOOT_EN'
     SECURE_BOOT_EN_VAL = 1
-    SECURE_BOOT_SHA384_EN_KEY = 'SECURE_BOOT_SHA384_EN'
 
     def burn_wafer_version(self) -> None:
         pass
+
+    def secure_boot_burn_en_bit(self) -> None:
+        self.serial.burn_efuse(self.SECURE_BOOT_EN_KEY, self.SECURE_BOOT_EN_VAL)
 
     def secure_boot_burn_digest(self, digest: str, key_index: int = 0, block: int = 0) -> None:
         self.serial.burn_efuse_key_digest(digest, f'SECURE_BOOT_DIGEST{key_index}', f'BLOCK_KEY{block}')
@@ -180,6 +181,9 @@ class Esp32c61FpgaDut(FpgaDut):
     def burn_wafer_version(self) -> None:
         pass
 
+    def secure_boot_burn_en_bit(self) -> None:
+        self.serial.burn_efuse(self.SECURE_BOOT_EN_KEY, self.SECURE_BOOT_EN_VAL)
+
     def secure_boot_burn_digest(self, digest: str, key_index: int = 0, block: int = 0) -> None:
         self.serial.burn_efuse_key_digest(digest, f'SECURE_BOOT_DIGEST{key_index}', f'BLOCK_KEY{block}')
 
@@ -191,20 +195,8 @@ class Esp32h21FpgaDut(FpgaDut):
     def burn_wafer_version(self) -> None:
         pass
 
-    def secure_boot_burn_digest(self, digest: str, key_index: int = 0, block: int = 0) -> None:
-        self.serial.burn_efuse_key_digest(digest, f'SECURE_BOOT_DIGEST{key_index}', f'BLOCK_KEY{block}')
-
-
-class Esp32h4FpgaDut(FpgaDut):
-    SECURE_BOOT_EN_KEY = 'SECURE_BOOT_EN'
-    SECURE_BOOT_EN_VAL = 1
-    SECURE_BOOT_SHA384_EN_KEY = 'SECURE_BOOT_SHA384_EN'
-    # An eFuse reset leaves the chip at v0.0, below the minimum revision (v0.2) ESP-IDF supports
-    WAFER_VERSION = 'WAFER_VERSION_MINOR'
-    WAFER_VERSION_VAL = 2
-
-    def burn_wafer_version(self) -> None:
-        self.serial.burn_efuse(self.WAFER_VERSION, self.WAFER_VERSION_VAL)
+    def secure_boot_burn_en_bit(self) -> None:
+        self.serial.burn_efuse(self.SECURE_BOOT_EN_KEY, self.SECURE_BOOT_EN_VAL)
 
     def secure_boot_burn_digest(self, digest: str, key_index: int = 0, block: int = 0) -> None:
         self.serial.burn_efuse_key_digest(digest, f'SECURE_BOOT_DIGEST{key_index}', f'BLOCK_KEY{block}')
@@ -226,7 +218,6 @@ def replace_dut_class(monkeypatch_module: MonkeyPatch, pytestconfig: pytest.Conf
         'esp32c5': Esp32c5FpgaDut,
         'esp32c61': Esp32c61FpgaDut,
         'esp32h21': Esp32h21FpgaDut,
-        'esp32h4': Esp32h4FpgaDut,
     }
 
     target = pytestconfig.getoption('target')

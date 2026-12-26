@@ -1,10 +1,9 @@
 /*
- * SPDX-FileCopyrightText: 2018-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2018-2025 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 #include <inttypes.h>
@@ -100,9 +99,6 @@ static esp_err_t protocomm_add_endpoint_internal(protocomm_t *pc, const char *ep
     ep = (protocomm_ep_t *) calloc(1, sizeof(protocomm_ep_t));
     if (!ep) {
         ESP_LOGE(TAG, "Error allocating endpoint resource");
-        if (pc->remove_endpoint) {
-            pc->remove_endpoint(ep_name);
-        }
         return ESP_ERR_NO_MEM;
     }
 
@@ -145,26 +141,9 @@ esp_err_t protocomm_remove_endpoint(protocomm_t *pc, const char *ep_name)
     return ESP_ERR_NOT_FOUND;
 }
 
-/* PROTOCOMM_NO_SESSION_ID means "no session" to the transports, and security
- * 1 and 2 mark their empty session slot with the same value. A caller passing
- * it would act on a slot that no session owns, so it is refused for every
- * scheme. */
-static bool session_id_is_reserved(uint32_t session_id)
-{
-    if (session_id != PROTOCOMM_NO_SESSION_ID) {
-        return false;
-    }
-    ESP_LOGE(TAG, "Session ID %" PRIu32 " is reserved", session_id);
-    return true;
-}
-
 esp_err_t protocomm_open_session(protocomm_t *pc, uint32_t session_id)
 {
     if (!pc) {
-        return ESP_ERR_INVALID_ARG;
-    }
-
-    if (session_id_is_reserved(session_id)) {
         return ESP_ERR_INVALID_ARG;
     }
 
@@ -205,10 +184,6 @@ esp_err_t protocomm_req_handle(protocomm_t *pc, const char *ep_name, uint32_t se
 
     *outbuf = NULL;
     *outlen = 0;
-
-    if (session_id_is_reserved(session_id)) {
-        return ESP_ERR_INVALID_ARG;
-    }
 
     protocomm_ep_t *ep = search_endpoint(pc, ep_name);
     if (!ep) {
@@ -456,10 +431,6 @@ esp_err_t protocomm_get_sec_version(protocomm_t *pc, int *sec_ver, uint8_t *sec_
 {
     if (pc == NULL || sec_ver == NULL || sec_patch_ver == NULL) {
         return ESP_ERR_INVALID_ARG;
-    }
-
-    if (pc->sec == NULL) {
-        return ESP_ERR_INVALID_STATE;
     }
 
     *sec_ver = pc->sec->ver;

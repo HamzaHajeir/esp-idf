@@ -16,7 +16,7 @@
 
 .. only:: SOC_UART_HAS_LP_UART
 
-    此外，{IDF_TARGET_NAME} 芯片还有一个满足低功耗需求的 LP UART 控制器。LP UART 是原 UART 的功能剪裁版本。它只支持基础 UART 功能，不支持 IrDA 或 RS485 协议，并且只有一块较小的 RAM 存储空间。想要全面了解的 UART 及 LP UART 功能区别，请参考 **{IDF_TARGET_NAME} 技术参考手册** > UART 控制器 (UART) > 主要特性 [`PDF <{IDF_TARGET_TRM_CN_URL}#uart>`__]。
+    此外，{IDF_TARGET_NAME} 芯片还有一个满足低功耗需求的 LP UART 控制器。LP UART 是原 UART 的功能剪裁版本。它只支持基础 UART 功能，不支持 IrDA 或 RS485 协议，并且只有一块较小的 RAM 存储空间。想要全面了解的 UART 及 LP UART 功能区别，请参考 **{IDF_TARGET_NAME} 技术参考手册** > UART 控制器 (UART) > 主要特性 [`PDF <{IDF_TARGET_TRM_EN_URL}#uart>`__]。
 
 .. only:: SOC_UHCI_SUPPORTED
 
@@ -107,8 +107,6 @@ UART 驱动程序函数通过 :cpp:type:`uart_port_t` 识别不同的 UART 控�
 
     此外，置位 :cpp:member:`uart_config_t::allow_pd` 会使能在进入睡眠模式前备份 UART 配置寄存器并在退出睡眠后恢复这些寄存器。这个功能使 UART 能够在系统唤醒后继续正常工作，即使其电源域在睡眠过程中被完全关闭。此选项需要用户在功耗和内存使用之间取得平衡。如果功耗不是一个问题，可以禁用这个选项来节省内存。
 
-如果 RX 信号可能出现抖动，可以设置 :cpp:member:`uart_config_t::rx_glitch_filt_thresh` 来过滤抖动以确保接收到正确的数据（注意：该功能在 ESP32 和 ESP32-S2 上不支持）。:cpp:member:`uart_config_t::rx_glitch_filt_thresh` 的单位是纳秒。默认值为 0，即表示不进行过滤。
-
 分步依次配置每个参数
 """""""""""""""""""""""""""""""
 
@@ -150,9 +148,6 @@ UART 驱动程序函数通过 :cpp:type:`uart_port_t` 识别不同的 UART 控�
   // Set UART pins(TX: IO4, RX: IO5, RTS: IO18, CTS: IO19, DTR: UNUSED, DSR: UNUSED)
   ESP_ERROR_CHECK(uart_set_pin({IDF_TARGET_UART_EXAMPLE_PORT}, 4, 5, 18, 19, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
 
-.. note::
-
-    上方管脚编号仅为示例。许多开发板的板载 USB 至 UART 桥接到 UART0 的默认 TX/RX 管脚。若需要通过其他端口或其他管脚与 PC 通信，则需在这些管脚上另接 USB 至 UART 桥。
 
 .. _uart-api-running-uart-communication:
 
@@ -244,7 +239,7 @@ UART 控制器支持多种通信模式，使用函数 :cpp:func:`uart_set_mode` 
 使用中断
 ^^^^^^^^^^^^^^^^^
 
-根据特定的 UART 状态或检测到的错误，可以生成许多不同的中断。**{IDF_TARGET_NAME} 技术参考手册** > UART 控制器 (UART) > UART 中断 [`PDF <{IDF_TARGET_TRM_CN_URL}#uart>`__] 中提供了可用中断的完整列表。调用 :cpp:func:`uart_enable_intr_mask` 或 :cpp:func:`uart_disable_intr_mask` 能够分别启用或禁用特定中断。
+根据特定的 UART 状态或检测到的错误，可以生成许多不同的中断。**{IDF_TARGET_NAME} 技术参考手册** > UART 控制器 (UART) > UART 中断 [`PDF <{IDF_TARGET_TRM_EN_URL}#uart>`__] 中提供了可用中断的完整列表。调用 :cpp:func:`uart_enable_intr_mask` 或 :cpp:func:`uart_disable_intr_mask` 能够分别启用或禁用特定中断。
 
 UART 驱动提供了一种便利的方法来处理特定的中断，即将中断包装成相应的事件。这些事件定义在 :cpp:type:`uart_event_type_t` 中，FreeRTOS 队列功能可将这些事件报告给用户应用程序。
 
@@ -325,16 +320,12 @@ RS485 特定通信模式简介
      下文将使用 ``[UART_REGISTER_NAME].[UART_FIELD_BIT]`` 指代 UART 寄存器字段/位。了解特定模式位的更多信息，请参考 **{IDF_TARGET_NAME} 技术参考手册** > UART 控制器 (UART) > 寄存器摘要 [`PDF <{IDF_TARGET_TRM_CN_URL}#uart-reg-summ>`__]。请搜索寄存器名称导航至寄存器描述，找到相应字段/位。
 
 - ``UART_RS485_CONF_REG.UART_RS485_EN``：设置此位将启用 RS485 通信模式支持。
-- ``UART_RS485_CONF_REG.UART_RS485TX_RX_EN``：设置此位，允许接收器在发送器正在发送时接收数据（产生回波，可用于冲突检测）。
-- ``UART_RS485_CONF_REG.UART_RS485RXBY_TX_EN``：设置此位，允许发送器在接收器繁忙时仍将发送数据（由硬件自动解决冲突）。
-
-``UART_RS485TX_RX_EN`` 和 ``UART_RS485RXBY_TX_EN`` 仅在 ``UART_RS485_EN`` 置位时生效。UART 仍处于 :cpp:enumerator:`UART_MODE_UART` 时配置这些位没有任何作用。
-
-另外，使能 RS485 模式时，驱动默认在发送模式与接收模式切换时不会增加任何换向延时。若协议需要帧结束后的额外总线释放时间，或需要帧开始前的额外建立时间，可调用 :cpp:func:`uart_enable_rs485_turnaround_delay` 增加 1 比特的换向延时。
+- ``UART_RS485_CONF_REG.UART_RS485TX_RX_EN``：设置此位，发送器的输出信号将环回到接收器的输入信号。
+- ``UART_RS485_CONF_REG.UART_RS485RXBY_TX_EN``：设置此位，如果接收器繁忙，发送器仍将发送数据（由硬件自动解决冲突）。
 
 {IDF_TARGET_NAME} 的 RS485 UART 硬件能够检测数据报传输期间的信号冲突，并在启用此中断时生成中断 ``UART_RS485_CLASH_INT``。术语冲突表示发送的数据报与另一端接收到的数据报不同。数据冲突通常与总线上其他活跃设备的存在有关，或者是由于总线错误而出现。
 
-冲突检测功能允许在激活和触发中断时处理冲突。中断 ``UART_RS485_FRM_ERR_INT`` 和 ``UART_RS485_PARITY_ERR_INT`` 可与冲突检测功能一起使用，在 RS485 模式下分别控制帧错误和奇偶校验位错误。UART 驱动程序支持此功能，通过选择 :cpp:enumerator:`UART_MODE_RS485_COLLISION_DETECT` 模式可以使用（参考函数 :cpp:func:`uart_set_mode`）。
+冲突检测功能允许在激活和触发中断时处理冲突。中断 ``UART_RS485_FRM_ERR_INT`` 和 ``UART_RS485_PARITY_ERR_INT`` 可与冲突检测功能一起使用，在 RS485 模式下分别控制帧错误和奇偶校验位错误。UART 驱动程序支持此功能，通过选择 :cpp:enumerator:`UART_MODE_RS485_APP_CTRL` 模式可以使用（参考函数 :cpp:func:`uart_set_mode`）。
 
 冲突检测功能可与电路 A 和电路 C 一起使用（参考章节 `接口连接选项`_）。调用函数 :cpp:func:`uart_get_collision_flag` 能够查看是否触发冲突检测标志。在使用电路 A 或 B 时，DTR 或 RTS 管脚可以连接到收发器芯片的 DE/~RE 管脚，以实现半双工通信。
 
@@ -371,14 +362,14 @@ UART 驱动支持通过向 :cpp:func:`uart_set_mode` 函数传入 :cpp:enumerato
                     |              B|----------<> B
          TXD ------>| D    ADM483   |
  ESP                |               |     RS485 bus side
-         DTR ------>| DE            |
+     DTR/RTS ------>| DE            |
                     |              A|----------<> A
                +----| /RE           |
                |    +-------x-------+
                |            |
               GND          GND
 
-推荐这一电路，因为该电路较为简单，同时能够检测冲突。线路驱动中的接收器保持常开，UART 可以在发送期间监控 RS485 总线。将 DTR 连接到 DE 管脚，并调用 :cpp:func:`uart_set_mode` 设置为 :cpp:enumerator:`UART_MODE_RS485_COLLISION_DETECT` （``UART_RS485_CONF_REG.UART_RS485TX_RX_EN`` 置位以允许发送时接收）。该模式下 UART 会将发送数据与总线上的数据比较，并通过 :cpp:func:`uart_get_collision_flag` 报告冲突。
+推荐这一电路，因为该电路较为简单，同时能够检测冲突。持续启用线路驱动中的接收器时，UART 将会监控 RS485 总线。启用 ``UART_RS485_CONF_REG.UART_RS485TX_RX_EN`` 位时，UART 外设会执行回波抑制。
 
 
 电路 B：无冲突检测的手动切换发射器/接收器
@@ -401,7 +392,7 @@ UART 驱动支持通过向 :cpp:func:`uart_set_mode` 函数传入 :cpp:enumerato
                             |
                            GND
 
-该电路无法检测冲突，因为 DE 与 /RE 接在一起，发送期间接收器是关闭的。将 DTR 或 RTS 连接到 DE/~RE，并调用 :cpp:func:`uart_set_mode` 设置为 :cpp:enumerator:`UART_MODE_RS485_HALF_DUPLEX` （``UART_RS485_CONF_REG.UART_RS485TX_RX_EN`` 清零，因为这是半双工）；发送结束后，驱动会清空 RX FIFO 中残留的数据，以抑制虚假空字节。
+该电路无法检测冲突。置位 ``UART_RS485_CONF_REG.UART_RS485TX_RX_EN`` 位时，电路将抑制硬件收到的空字节。这种情况下 ``UART_RS485_CONF_REG.UART_RS485RXBY_TX_EN`` 位不适用。
 
 
 电路 C：自动切换发射器/接收器
@@ -428,7 +419,7 @@ UART 驱动支持通过向 :cpp:func:`uart_set_mode` 函数传入 :cpp:enumerato
                         |       |       |           |                    |
                        GND1    GND1    GND1        GND2                 GND2
 
-这种电气隔离电路不需要用软件应用程序或驱动程序控制 RTS 或 DTR 管脚，因为电路会根据 TX 线自动控制收发器方向。因此可以使用 :cpp:enumerator:`UART_MODE_UART`。由于线路驱动中的接收器保持常开，发送期间会收到回波，这些回波字节需要在应用层手动清空。如果改用 :cpp:enumerator:`UART_MODE_RS485_COLLISION_DETECT`，UART 会将发送数据与总线上的回波比较，并通过 :cpp:func:`uart_get_collision_flag` 自动报告冲突。
+这种电气隔离电路不需要用软件应用程序或驱动程序控制 RTS 管脚，因为电路能够自动控制收发器方向。但是在传输过程中，需要将 ``UART_RS485_CONF_REG.UART_RS485RXBY_TX_EN`` 设置为 1 并将 ``UART_RS485_CONF_REG.UART_RS485TX_RX_EN`` 设置为 0 来抑制空字节。此设置可以在任何 RS485 UART 模式下工作，包括 :cpp:enumerator:`UART_MODE_UART`。
 
 
 应用示例

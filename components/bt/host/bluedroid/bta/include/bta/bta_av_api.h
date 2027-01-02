@@ -30,7 +30,6 @@
 #include "stack/avdt_api.h"
 #include "stack/a2d_api.h"
 #include "bta/bta_api.h"
-#include "common/bt_target.h"
 
 #if (BTA_AV_INCLUDED == TRUE)
 
@@ -62,7 +61,6 @@ typedef UINT8 tBTA_AV_STATUS;
 #define BTA_AV_FEAT_DELAY_RPT   0x0400  /* allow delay reporting */
 #define BTA_AV_FEAT_ACP_START   0x0800  /* start stream when 2nd SNK was accepted   */
 #define BTA_AV_FEAT_COVER_ART   0x1000  /* remote control target cover art */
-#define BTA_AV_FEAT_APP_SETTING 0x2000  /* remote control target player application settings */
 
 /* Internal features */
 #define BTA_AV_FEAT_NO_SCO_SSPD 0x8000  /* Do not suspend av streaming as to AG events(SCO or Call) */
@@ -92,16 +90,13 @@ typedef UINT8 tBTA_AV_HNDL;
 
 
 
-/* maximum number of streams created: either 1 audio + 1 video, or 2 audio
- * streams when A2DP sink multi-connection is enabled */
+/* maximum number of streams created: 1 for audio, 1 for video */
 #ifndef BTA_AV_NUM_STRS
 #define BTA_AV_NUM_STRS         2
 #endif
 
-/* number of stream endpoints registered on a single stream control block, i.e.
- * the number of codecs exposed per connection */
 #ifndef BTA_AV_MAX_SEPS
-#define BTA_AV_MAX_SEPS         BTA_AV_SEPS_PER_STRS
+#define BTA_AV_MAX_SEPS         1
 #endif
 
 #ifndef BTA_AV_MAX_A2DP_MTU
@@ -120,7 +115,6 @@ typedef UINT8 tBTA_AV_HNDL;
 #define BTA_AV_CODEC_M12        A2D_MEDIA_CT_M12        /* MPEG-1, 2 Audio media codec type */
 #define BTA_AV_CODEC_M24        A2D_MEDIA_CT_M24        /* MPEG-2, 4 AAC media codec type */
 #define BTA_AV_CODEC_ATRAC      A2D_MEDIA_CT_ATRAC      /* ATRAC family media codec type */
-#define BTA_AV_CODEC_NON_A2DP   A2D_MEDIA_CT_NON_A2DP   /* vendor-specific (non-A2DP) codec type */
 #define BTA_AV_CODEC_H263_P0    VDP_MEDIA_CT_H263_P0    /* H.263 baseline (profile 0) */
 #define BTA_AV_CODEC_MPEG4      VDP_MEDIA_CT_MPEG4      /* MPEG-4 Visual Simple Profile */
 #define BTA_AV_CODEC_H263_P3    VDP_MEDIA_CT_H263_P3    /* H.263 profile 3 */
@@ -273,21 +267,12 @@ typedef UINT8 tBTA_AV_GET_TYPE;
 #define BTA_AV_CA_STATUS_EVT    26  /* Cover Art Client status event */
 #define BTA_AV_CA_DATA_EVT      27  /* Cover Art response body data */
 
-/* Incoming stream configuration indication received while local stream SSM is in INIT state.
- * This is used to notify upper layers (BTC) that the stream state was force-switched to INCOMING
- * to handle the new signalling/configuration. */
-#define BTA_AV_INCOMING_CFG_EVT 28
-
-/* AV disabled: all the streams have been deregistered and no further callback
- * will be issued, so the upper layer can safely release its control block */
-#define BTA_AV_DISABLE_EVT      29
-
 /* Max BTA event */
-#define BTA_AV_MAX_EVT          30
+#define BTA_AV_MAX_EVT          28
 
 
 /* function types for call-out functions */
-typedef BOOLEAN (*tBTA_AV_CO_INIT) (UINT8 seid, UINT8 *p_codec_type, UINT8 *p_codec_info,
+typedef BOOLEAN (*tBTA_AV_CO_INIT) (UINT8 *p_codec_type, UINT8 *p_codec_info,
                                     UINT8 *p_num_protect, UINT8 *p_protect_info, UINT8 tsep);
 typedef void (*tBTA_AV_CO_DISC_RES) (tBTA_AV_HNDL hndl, UINT8 num_seps,
                                      UINT8 num_snk, UINT8 num_src, BD_ADDR addr, UINT16 uuid_local);
@@ -517,23 +502,17 @@ typedef struct {
     UINT16          psc_mask;
 } tBTA_AV_SNK_PSC_CFG;
 
-/* data associated with BTA_AV_INCOMING_CFG_EVT */
-typedef struct {
-    BD_ADDR         bd_addr;
-} tBTA_AV_INCOMING;
 
 #if BTA_AV_CA_INCLUDED
 
 /* data associated with BTA_AV_CA_STATUS_EVT */
 typedef struct {
-    UINT8           rc_handle;      /* AVRCP handle, first field so routing can share rc_handle */
     BOOLEAN         connected;      /* whether Cover Art connection is connected */
     UINT16          reason;         /* connect failed or disconnect reason */
 } tBTA_AV_CA_STATUS;
 
 /* data associated with BTA_AV_CA_DATA_EVT */
 typedef struct {
-    UINT8           rc_handle;      /* AVRCP handle this object belongs to */
     UINT16          status;         /* OBEX response status */
     BOOLEAN         final;          /* final data packet */
     UINT16          data_len;       /* data len */
@@ -568,7 +547,6 @@ typedef union {
     tBTA_AV_RC_FEAT     rc_feat;
     tBTA_AV_DELAY       delay;
     tBTA_AV_SNK_PSC_CFG psc;
-    tBTA_AV_INCOMING    incoming;
 #if BTA_AV_CA_INCLUDED
     tBTA_AV_CA_STATUS   ca_status;
     tBTA_AV_CA_DATA     ca_data;
@@ -688,10 +666,7 @@ void BTA_AvRegister(tBTA_AV_CHNL chnl, const char *p_service_name,
                     tBTA_AV_CO_FUNCTS *bta_av_cos, tBTA_AVRC_CO_FUNCTS *bta_avrc_cos,
                     UINT8 tsep);
 
-/* 'pp_data_cback' holds one media callback per stream, indexed by stream index,
- * so that the upper layer can tell which connection a media packet arrived on. */
-void BTA_AvRegSEP(tBTA_AV_CHNL chnl, UINT8 idx, UINT8 tsep, tBTA_AV_CODEC codec_type,
-                  UINT8 *p_codec_info, tBTA_AV_DATA_CBACK * const *pp_data_cback);
+void BTA_AvRegSEP(tBTA_AV_CHNL chnl, UINT8 idx, UINT8 tsep, tBTA_AV_CODEC codec_type, UINT8 *p_codec_info, tBTA_AV_DATA_CBACK *p_data_cback);
 
 /*******************************************************************************
 **
@@ -753,29 +728,27 @@ void BTA_AvEnable_Sink(int enable);
 
 /*******************************************************************************
 **
-** Function         BTA_AvStartByHndl
+** Function         BTA_AvStart
 **
-** Description      Start audio/video stream data transfer on the stream given by
-**                  handle. A handle of 0 addresses every registered stream.
+** Description      Start audio/video stream data transfer.
 **
 ** Returns          void
 **
 *******************************************************************************/
-void BTA_AvStartByHndl(tBTA_AV_HNDL hndl);
+void BTA_AvStart(void);
 
 /*******************************************************************************
 **
-** Function         BTA_AvStopByHndl
+** Function         BTA_AvStop
 **
-** Description      Stop audio/video stream data transfer on the stream given by
-**                  handle. A handle of 0 addresses every registered stream.
+** Description      Stop audio/video stream data transfer.
 **                  If suspend is TRUE, this function sends AVDT suspend signal
-**                  to the connected peer.
+**                  to the connected peer(s).
 **
 ** Returns          void
 **
 *******************************************************************************/
-void BTA_AvStopByHndl(tBTA_AV_HNDL hndl, BOOLEAN suspend);
+void BTA_AvStop(BOOLEAN suspend);
 
 /*******************************************************************************
 **

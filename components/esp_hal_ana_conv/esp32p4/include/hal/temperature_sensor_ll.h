@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2023-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2023-2025 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -16,7 +16,6 @@
 
 #include <stdbool.h>
 #include <stdlib.h>
-#include "hal/config.h"
 #include "hal/regi2c_ctrl.h"
 #include "soc/regi2c_saradc.h"
 #include "soc/tsens_struct.h"
@@ -113,7 +112,6 @@ static inline void temperature_sensor_ll_clk_sel(temperature_sensor_clk_src_t cl
  *
  * @param tsens_dac ``reg_val`` in table ``temperature_sensor_attributes``
  */
-__attribute__((always_inline))
 static inline void temperature_sensor_ll_set_range(uint32_t range)
 {
     REGI2C_WRITE_MASK(I2C_SAR_ADC, I2C_SARADC_TSENS_DAC, range);
@@ -137,7 +135,6 @@ static inline uint32_t temperature_sensor_ll_get_raw_value(void)
  *
  * @return uint32_t offset value
  */
-__attribute__((always_inline))
 static inline uint32_t temperature_sensor_ll_get_offset(void)
 {
     return REGI2C_READ_MASK(I2C_SAR_ADC, I2C_SARADC_TSENS_DAC);
@@ -273,16 +270,14 @@ static inline void temperature_sensor_ll_set_sample_rate(uint16_t rate)
  */
 static inline int temperature_sensor_ll_load_calib_param(void)
 {
+#ifdef EFUSE_TEMPERATURE_SENSOR
     uint32_t cal_temp = EFUSE.rd_sys_part2_data3.temperature_sensor;
-#if HAL_CONFIG(CHIP_SUPPORT_MIN_REV) >= 300
-    // bit 9 :sign, bit 8-0: magnitude
-    const uint32_t sign_bit = BIT(9);
+    // BIT(8) stands for sign: 1: negative, 0: positive
+    int tsens_cal = ((cal_temp & BIT(8)) != 0) ? -(uint8_t)cal_temp : (uint8_t)cal_temp;
+    return tsens_cal;
 #else
-    // bit 8 :sign, bit 7-0: magnitude
-    const uint32_t sign_bit = BIT(8);
+    return 0;
 #endif
-    int magnitude = cal_temp & (sign_bit - 1);
-    return (cal_temp & sign_bit) ? -magnitude : magnitude;
 }
 
 #ifdef __cplusplus

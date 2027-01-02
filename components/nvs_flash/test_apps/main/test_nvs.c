@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2016-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2016-2024 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Unlicense OR CC0-1.0
  */
@@ -7,14 +7,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/param.h>
-#include <math.h>
 
 #include <ctype.h>
 #include <errno.h>
 #include <inttypes.h>
 #include <time.h>
 
-#include "esp_efuse.h"
+#include "esp_flash_encrypt.h"
 #include "esp_log.h"
 #include "esp_partition.h"
 #include "esp_system.h"
@@ -30,8 +29,7 @@
 #include "esp_random.h"
 
 #ifdef CONFIG_NVS_ENCRYPTION
-#define MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS
-#include "mbedtls/private/aes.h"
+#include "mbedtls/aes.h"
 #endif
 
 #ifdef CONFIG_SOC_HMAC_SUPPORTED
@@ -43,7 +41,6 @@ extern int32_t get_heap_free_difference(const bool nvs_active_pool);
 
 static const char* TAG = "test_nvs";
 
-#if CONFIG_SPIRAM
 TEST_CASE("Kconfig option controls heap capability allocator for NVS", "[nvs_ram]")
 {
     // number of keys used for test
@@ -106,7 +103,6 @@ TEST_CASE("Kconfig option controls heap capability allocator for NVS", "[nvs_ram
     TEST_ASSERT_GREATER_THAN_INT32(0, get_heap_free_difference(true));
     TEST_ASSERT_GREATER_OR_EQUAL_INT32(0, get_heap_free_difference(false));
 }
-#endif // CONFIG_SPIRAM
 
 TEST_CASE("Partition name no longer than 16 characters", "[nvs]")
 {
@@ -217,70 +213,6 @@ TEST_CASE("test nvs encryption with HMAC-based scheme without toggling any confi
 }
 #endif  // CONFIG_SOC_HMAC_SUPPORTED
 #endif  // !CONFIG_NVS_ENCRYPTION
-
-/* Fixed NVS encryption keys; they only need to differ from all-0xFF. */
-static void fill_test_sec_cfg(nvs_sec_cfg_t *cfg)
-{
-    memset(cfg->eky, 0x11, sizeof(cfg->eky));
-    memset(cfg->tky, 0x22, sizeof(cfg->tky));
-}
-
-/* Check the reported encryption of the default partition; the output starts at the
- * opposite value, so an unset output fails too. */
-static void expect_encrypted(bool want)
-{
-    bool encrypted = !want;
-
-    TEST_ESP_OK(nvs_flash_partition_is_encrypted(NVS_DEFAULT_PART_NAME, &encrypted));
-    TEST_ASSERT_EQUAL(want, encrypted);
-}
-
-TEST_CASE("nvs_flash_partition_is_encrypted() reports the encryption of an initialized partition", "[nvs]")
-{
-    nvs_sec_cfg_t cfg;
-
-    fill_test_sec_cfg(&cfg);
-    TEST_ESP_OK(nvs_flash_erase_partition(NVS_DEFAULT_PART_NAME));
-    TEST_ESP_OK(nvs_flash_secure_init_partition(NVS_DEFAULT_PART_NAME, &cfg));
-    expect_encrypted(true);
-
-    /* A plain init of an initialized partition succeeds and does not change its encryption,
-     * which is why callers need this query */
-    TEST_ESP_OK(nvs_flash_init_partition(NVS_DEFAULT_PART_NAME));
-    expect_encrypted(true);
-    TEST_ESP_OK(nvs_flash_deinit_partition(NVS_DEFAULT_PART_NAME));
-
-    TEST_ESP_OK(nvs_flash_erase_partition(NVS_DEFAULT_PART_NAME));
-    TEST_ESP_OK(nvs_flash_init_partition(NVS_DEFAULT_PART_NAME));
-    expect_encrypted(false);
-
-    /* The other direction: a secure init of a plain partition succeeds and leaves it plain */
-    TEST_ESP_OK(nvs_flash_secure_init_partition(NVS_DEFAULT_PART_NAME, &cfg));
-    expect_encrypted(false);
-    TEST_ESP_OK(nvs_flash_deinit_partition(NVS_DEFAULT_PART_NAME));
-
-    /* A secure init without a security configuration gives a plain partition */
-    TEST_ESP_OK(nvs_flash_secure_init_partition(NVS_DEFAULT_PART_NAME, NULL));
-    expect_encrypted(false);
-    TEST_ESP_OK(nvs_flash_deinit_partition(NVS_DEFAULT_PART_NAME));
-}
-
-TEST_CASE("nvs_flash_partition_is_encrypted() rejects bad arguments and uninitialized partitions", "[nvs]")
-{
-    bool encrypted = true;
-
-    TEST_ESP_ERR(ESP_ERR_INVALID_ARG, nvs_flash_partition_is_encrypted(NULL, &encrypted));
-    TEST_ESP_ERR(ESP_ERR_INVALID_ARG, nvs_flash_partition_is_encrypted(NVS_DEFAULT_PART_NAME, NULL));
-
-    /* Deinitialized partition, then a label that names no partition; out_encrypted is not changed */
-    TEST_ESP_OK(nvs_flash_erase_partition(NVS_DEFAULT_PART_NAME));
-    TEST_ESP_OK(nvs_flash_init_partition(NVS_DEFAULT_PART_NAME));
-    TEST_ESP_OK(nvs_flash_deinit_partition(NVS_DEFAULT_PART_NAME));
-    TEST_ESP_ERR(ESP_ERR_NVS_NOT_INITIALIZED, nvs_flash_partition_is_encrypted(NVS_DEFAULT_PART_NAME, &encrypted));
-    TEST_ASSERT_TRUE(encrypted);
-    TEST_ESP_ERR(ESP_ERR_NVS_NOT_INITIALIZED, nvs_flash_partition_is_encrypted("no_such_part", &encrypted));
-    TEST_ASSERT_TRUE(encrypted);
-}
 
 // test could have different output on host tests
 TEST_CASE("nvs deinit with open handle", "[nvs]")
@@ -523,7 +455,6 @@ TEST_CASE("check for memory leaks in nvs_set_blob", "[nvs]")
 }
 
 #ifdef CONFIG_NVS_ENCRYPTION
-#include "nvs_xts_aes.h"
 TEST_CASE("check underlying xts code for 32-byte size sector encryption", "[nvs]")
 {
     uint8_t eky_hex[2 * NVS_KEY_SIZE] = { /* Encryption key below*/
@@ -552,16 +483,16 @@ TEST_CASE("check underlying xts code for 32-byte size sector encryption", "[nvs]
                              0xab,0xf9,0x8e,0x22,0xdf,0x5b,0xdd,0x15,
                              0xaf,0x47,0x1f,0x3d,0xb8,0x94,0x6a,0x85 };
 
-    XTS_CONTEXT ectx[1];
-    XTS_CONTEXT dctx[1];
+    mbedtls_aes_xts_context ectx[1];
+    mbedtls_aes_xts_context dctx[1];
 
-    XTS_FUNC(xts_init)(ectx);
-    XTS_FUNC(xts_init)(dctx);
+    mbedtls_aes_xts_init(ectx);
+    mbedtls_aes_xts_init(dctx);
 
-    TEST_ASSERT_TRUE(!XTS_FUNC(xts_setkey_enc)(ectx, eky_hex, 2 * NVS_KEY_SIZE * 8));
-    TEST_ASSERT_TRUE(!XTS_FUNC(xts_setkey_enc)(dctx, eky_hex, 2 * NVS_KEY_SIZE * 8));
+    TEST_ASSERT_TRUE(!mbedtls_aes_xts_setkey_enc(ectx, eky_hex, 2 * NVS_KEY_SIZE * 8));
+    TEST_ASSERT_TRUE(!mbedtls_aes_xts_setkey_enc(dctx, eky_hex, 2 * NVS_KEY_SIZE * 8));
 
-    TEST_ASSERT_TRUE(!XTS_FUNC(crypt_xts)(ectx, XTS_MODE(ENCRYPT), 32, ba_hex, ptxt_hex, ptxt_hex));
+    TEST_ASSERT_TRUE(!mbedtls_aes_crypt_xts(ectx, MBEDTLS_AES_ENCRYPT, 32, ba_hex, ptxt_hex, ptxt_hex));
 
     TEST_ASSERT_TRUE(!memcmp(ptxt_hex, ctxt_hex, 32));
 }
@@ -570,7 +501,7 @@ TEST_CASE("Check nvs key partition APIs (read and generate keys)", "[nvs]")
 {
     nvs_sec_cfg_t cfg, cfg2;
 #if CONFIG_NVS_SEC_KEY_PROTECT_USING_FLASH_ENC
-    if (!esp_efuse_is_flash_encryption_enabled()) {
+    if (!esp_flash_encryption_enabled()) {
         TEST_IGNORE_MESSAGE("flash encryption disabled, skipping nvs_key partition related tests");
     }
 
@@ -597,7 +528,7 @@ TEST_CASE("Check nvs key partition APIs (read and generate keys)", "[nvs]")
 TEST_CASE("test nvs apis with encryption enabled", "[nvs]")
 {
 #if CONFIG_NVS_SEC_KEY_PROTECT_USING_FLASH_ENC
-    if (!esp_efuse_is_flash_encryption_enabled()) {
+    if (!esp_flash_encryption_enabled()) {
         TEST_IGNORE_MESSAGE("flash encryption disabled, skipping nvs_api tests with encryption enabled");
     }
     const esp_partition_t* key_part = esp_partition_find_first(
@@ -721,7 +652,7 @@ TEST_CASE("test nvs apis for nvs partition generator utility with encryption ena
     extern const char sample_bin_start[] asm("_binary_sample_bin_start");
 
 #if CONFIG_NVS_SEC_KEY_PROTECT_USING_FLASH_ENC
-    if (!esp_efuse_is_flash_encryption_enabled()) {
+    if (!esp_flash_encryption_enabled()) {
         TEST_IGNORE_MESSAGE("flash encryption disabled, skipping nvs_api tests with encryption enabled");
     }
 
@@ -828,149 +759,6 @@ TEST_CASE("test nvs apis for nvs partition generator utility with encryption ena
     nvs_close(handle);
     TEST_ESP_OK(nvs_flash_deinit());
 
-}
-
-TEST_CASE("nvs float set and get", "[nvs]")
-{
-    esp_err_t err = nvs_flash_init();
-    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_LOGW(TAG, "nvs_flash_init failed (0x%x), erasing partition and retrying", err);
-        ESP_ERROR_CHECK(nvs_flash_erase());
-        err = nvs_flash_init();
-    }
-    ESP_ERROR_CHECK(err);
-
-    nvs_handle_t handle;
-    TEST_ESP_OK(nvs_open("test_fp", NVS_READWRITE, &handle));
-
-    float val = 3.14159265f;
-    TEST_ESP_OK(nvs_set_float(handle, "pi", val));
-    TEST_ESP_OK(nvs_commit(handle));
-
-    float read_val = 0.0f;
-    TEST_ESP_OK(nvs_get_float(handle, "pi", &read_val));
-    TEST_ASSERT_EQUAL_FLOAT(val, read_val);
-
-    nvs_close(handle);
-    TEST_ESP_OK(nvs_flash_deinit());
-}
-
-TEST_CASE("nvs double set and get", "[nvs]")
-{
-    esp_err_t err = nvs_flash_init();
-    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_LOGW(TAG, "nvs_flash_init failed (0x%x), erasing partition and retrying", err);
-        ESP_ERROR_CHECK(nvs_flash_erase());
-        err = nvs_flash_init();
-    }
-    ESP_ERROR_CHECK(err);
-
-    nvs_handle_t handle;
-    TEST_ESP_OK(nvs_open("test_fp", NVS_READWRITE, &handle));
-
-    double val = 2.718281828459045;
-    TEST_ESP_OK(nvs_set_double(handle, "euler", val));
-    TEST_ESP_OK(nvs_commit(handle));
-
-    double read_val = 0.0;
-    TEST_ESP_OK(nvs_get_double(handle, "euler", &read_val));
-    TEST_ASSERT_EQUAL_DOUBLE(val, read_val);
-
-    nvs_close(handle);
-    TEST_ESP_OK(nvs_flash_deinit());
-}
-
-TEST_CASE("nvs float NaN rejected", "[nvs]")
-{
-    esp_err_t err = nvs_flash_init();
-    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_LOGW(TAG, "nvs_flash_init failed (0x%x), erasing partition and retrying", err);
-        ESP_ERROR_CHECK(nvs_flash_erase());
-        err = nvs_flash_init();
-    }
-    ESP_ERROR_CHECK(err);
-
-    nvs_handle_t handle;
-    TEST_ESP_OK(nvs_open("test_fp", NVS_READWRITE, &handle));
-
-    float nan_val = NAN;
-    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG, nvs_set_float(handle, "nan", nan_val));
-
-    double nan_dbl = NAN;
-    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG, nvs_set_double(handle, "nan", nan_dbl));
-
-    nvs_close(handle);
-    TEST_ESP_OK(nvs_flash_deinit());
-}
-
-TEST_CASE("nvs float and double type mismatch", "[nvs]")
-{
-    esp_err_t err = nvs_flash_init();
-    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_LOGW(TAG, "nvs_flash_init failed (0x%x), erasing partition and retrying", err);
-        ESP_ERROR_CHECK(nvs_flash_erase());
-        err = nvs_flash_init();
-    }
-    ESP_ERROR_CHECK(err);
-
-    nvs_handle_t handle;
-    TEST_ESP_OK(nvs_open("test_fp", NVS_READWRITE, &handle));
-    TEST_ESP_OK(nvs_erase_all(handle));
-
-    TEST_ESP_OK(nvs_set_float(handle, "fval", 1.5f));
-    TEST_ESP_OK(nvs_set_double(handle, "dval", 2.5));
-    TEST_ESP_OK(nvs_set_i32(handle, "ival", 42));
-    TEST_ESP_OK(nvs_commit(handle));
-
-    double read_dbl;
-    TEST_ASSERT_EQUAL(ESP_ERR_NVS_NOT_FOUND, nvs_get_double(handle, "fval", &read_dbl));
-
-    float read_flt;
-    TEST_ASSERT_EQUAL(ESP_ERR_NVS_NOT_FOUND, nvs_get_float(handle, "dval", &read_flt));
-
-    TEST_ASSERT_EQUAL(ESP_ERR_NVS_NOT_FOUND, nvs_get_float(handle, "ival", &read_flt));
-
-    int32_t read_int;
-    TEST_ASSERT_EQUAL(ESP_ERR_NVS_NOT_FOUND, nvs_get_i32(handle, "fval", &read_int));
-
-    nvs_close(handle);
-    TEST_ESP_OK(nvs_flash_deinit());
-}
-
-TEST_CASE("nvs float and double special values", "[nvs]")
-{
-    esp_err_t err = nvs_flash_init();
-    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_LOGW(TAG, "nvs_flash_init failed (0x%x), erasing partition and retrying", err);
-        ESP_ERROR_CHECK(nvs_flash_erase());
-        err = nvs_flash_init();
-    }
-    ESP_ERROR_CHECK(err);
-
-    nvs_handle_t handle;
-    TEST_ESP_OK(nvs_open("test_fp", NVS_READWRITE, &handle));
-    TEST_ESP_OK(nvs_erase_all(handle));
-
-    float pos_inf = INFINITY;
-    float neg_inf = -INFINITY;
-    float neg_zero = -0.0f;
-
-    TEST_ESP_OK(nvs_set_float(handle, "pinf", pos_inf));
-    TEST_ESP_OK(nvs_set_float(handle, "ninf", neg_inf));
-    TEST_ESP_OK(nvs_set_float(handle, "nz", neg_zero));
-    TEST_ESP_OK(nvs_commit(handle));
-
-    float read_pinf = 0.0f, read_ninf = 0.0f, read_nz = 1.0f;
-    TEST_ESP_OK(nvs_get_float(handle, "pinf", &read_pinf));
-    TEST_ESP_OK(nvs_get_float(handle, "ninf", &read_ninf));
-    TEST_ESP_OK(nvs_get_float(handle, "nz", &read_nz));
-
-    TEST_ASSERT_EQUAL_FLOAT(pos_inf, read_pinf);
-    TEST_ASSERT_EQUAL_FLOAT(neg_inf, read_ninf);
-    TEST_ASSERT_EQUAL_FLOAT(neg_zero, read_nz);
-
-    nvs_close(handle);
-    TEST_ESP_OK(nvs_flash_deinit());
 }
 
 #if CONFIG_NVS_SEC_KEY_PROTECT_USING_FLASH_ENC

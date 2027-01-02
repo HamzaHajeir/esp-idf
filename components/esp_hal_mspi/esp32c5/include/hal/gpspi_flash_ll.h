@@ -32,6 +32,7 @@ extern "C" {
 #define gpspi_flash_ll_hw_get_id(dev)   ( ((dev) == (void*)&GPSPI2) ? SPI2_HOST : -1 )
 
 typedef typeof(GPSPI2.clock.val) gpspi_flash_ll_clock_reg_t;
+#define GPSPI_FLASH_LL_PERIPHERAL_FREQUENCY_MHZ  (80)
 #define GPSPI_FLASH_LL_SUPPORT_CLK_SRC_PRE_DIV   (1)
 #define GPSPI_FLASH_LL_PERIPH_CLK_DIV_MAX ((SPI_CLKCNT_N + 1) * (SPI_CLKDIV_PRE + 1)) //peripheral internal maxmum clock divider
 
@@ -136,8 +137,6 @@ static inline void gpspi_flash_ll_set_buffer_data(spi_dev_t *dev, const void *bu
  */
 static inline void gpspi_flash_ll_user_start(spi_dev_t *dev,  bool pe_ops)
 {
-    // spi driver on same host possible left `usr_conf` mode, but flash driver not use it.
-    dev->slave.usr_conf = 0;
     dev->cmd.update = 1;
     while (dev->cmd.update);
     dev->cmd.usr = 1;
@@ -203,10 +202,6 @@ static inline void gpspi_flash_ll_set_cs_pin(spi_dev_t *dev, int pin)
 {
     dev->misc.cs0_dis = (pin == 0) ? 0 : 1;
     dev->misc.cs1_dis = (pin == 1) ? 0 : 1;
-    dev->misc.cs2_dis = (pin == 2) ? 0 : 1;
-    dev->misc.cs3_dis = (pin == 3) ? 0 : 1;
-    dev->misc.cs4_dis = (pin == 4) ? 0 : 1;
-    dev->misc.cs5_dis = (pin == 5) ? 0 : 1;
 }
 
 /**

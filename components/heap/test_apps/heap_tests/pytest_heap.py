@@ -21,6 +21,7 @@ def test_heap_poisoning(dut: Dut) -> None:
     dut.run_all_single_board_cases()
 
 
+@pytest.mark.host_test
 @pytest.mark.qemu
 @pytest.mark.parametrize(
     'config, embedded_services',
@@ -34,7 +35,7 @@ def test_heap_poisoning_qemu(dut: Dut) -> None:
 
 
 @pytest.mark.generic
-@pytest.mark.parametrize('config', ['in_flash', 'in_rom'])
+@pytest.mark.parametrize('config', ['in_flash'])
 @idf_parametrize('target', ['supported_targets'], indirect=['target'])
 def test_heap_in_flash(dut: Dut) -> None:
     dut.run_all_single_board_cases()
@@ -48,7 +49,6 @@ def test_heap_in_flash(dut: Dut) -> None:
 @pytest.mark.parametrize('config', ['psram', 'psram_all_ext'])
 def test_heap(dut: Dut) -> None:
     dut.run_all_single_board_cases(group='psram')
-    dut.run_all_single_board_cases(group='hw-align')
 
 
 @pytest.mark.generic
@@ -86,7 +86,7 @@ def test_heap_trace_dump(dut: Dut) -> None:
 
 
 @pytest.mark.generic
-@pytest.mark.disable_test(targets=['esp32c61'], reason='support TBD')  # TODO [ESP32C61] IDF-9858 IDF-10989
+@pytest.mark.temp_skip_ci(targets=['esp32c61'], reason='support TBD')  # TODO [ESP32C61] IDF-9858 IDF-10989
 @pytest.mark.parametrize('config', ['mem_prot'])
 @idf_parametrize('target', ['supported_targets'], indirect=['target'])
 def test_memory_protection(dut: Dut) -> None:

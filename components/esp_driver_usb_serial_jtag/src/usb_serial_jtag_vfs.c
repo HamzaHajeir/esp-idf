@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2015-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2015-2025 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -10,7 +10,7 @@
 #include <string.h>
 #include <stdbool.h>
 #include <stdarg.h>
-#include <errno.h>
+#include <sys/errno.h>
 #include <sys/lock.h>
 #include <sys/fcntl.h>
 #include <sys/param.h>
@@ -25,7 +25,6 @@
 #include "driver/usb_serial_jtag_select.h"
 #include "driver/usb_serial_jtag_vfs.h"
 #include "driver/usb_serial_jtag.h"
-#include "driver/esp_private/usb_serial_jtag_vfs.h"
 #include "esp_private/startup_internal.h"
 #include "esp_heap_caps.h"
 
@@ -106,8 +105,6 @@ typedef struct {
     fsync_func_t fsync_func;
     // Timestamp of last time we managed to write something to the tx buffer
     int64_t last_tx_ts;
-    // TX FIFO is stuck, waiting for a new host IN token
-    bool tx_stucked;
 } usb_serial_jtag_vfs_context_t;
 
 //If the context should be dynamically initialized, remove this structure
@@ -141,33 +138,10 @@ static esp_err_t usb_serial_jtag_end_select(void *end_select_args);
 
 #endif // CONFIG_VFS_SUPPORT_SELECT
 
-static int usb_serial_jtag_open(__attribute__((unused)) void *ctx, const char * path, int flags, int mode)
+static int usb_serial_jtag_open(const char * path, int flags, int mode)
 {
     s_ctx.non_blocking = ((flags & O_NONBLOCK) == O_NONBLOCK);
     return USJ_LOCAL_FD;
-}
-
-// Recover stuck EP1 once a new host IN token is observed.
-static bool usb_serial_jtag_try_recover_no_driver(void)
-{
-    if (usb_serial_jtag_is_driver_installed() || !usb_serial_jtag_ll_txfifo_stuck()) {
-        return false;
-    }
-    if (!s_ctx.tx_stucked) {
-        usb_serial_jtag_ll_clr_intsts_mask(USB_SERIAL_JTAG_INTR_TOKEN_REC_IN_EP1);
-        s_ctx.tx_stucked = true;
-        s_ctx.last_tx_ts = esp_timer_get_time();
-        return false;
-    }
-    if (usb_serial_jtag_ll_get_intraw_mask() & USB_SERIAL_JTAG_INTR_TOKEN_REC_IN_EP1) {
-        usb_serial_jtag_ll_clr_intsts_mask(USB_SERIAL_JTAG_INTR_TOKEN_REC_IN_EP1);
-        s_ctx.tx_stucked = false;
-        if (usb_serial_jtag_ll_txfifo_stuck()) {
-            usb_serial_jtag_ll_txfifo_flush();
-            return true;
-        }
-    }
-    return false;
 }
 
 static void usb_serial_jtag_tx_char_no_driver(int fd, int c)
@@ -180,21 +154,16 @@ static void usb_serial_jtag_tx_char_no_driver(int fd, int c)
     // we wait until the time has been more than TX_FLUSH_TIMEOUT_US since we successfully
     // sent the last byte. If it takes longer than TX_FLUSH_TIMEOUT_US, we drop every
     // byte until the buffer can be accessible again.
-    bool recovered = false;
     do {
         if (usb_serial_jtag_ll_txfifo_writable()) {
-            s_ctx.tx_stucked = false;
-            if (usb_serial_jtag_ll_write_txfifo(&cc, 1) > 0 && c == '\n') {
-                // Make sure line doesn't linger in fifo
+            usb_serial_jtag_ll_write_txfifo(&cc, 1);
+            if (c == '\n') {
+                //Make sure line doesn't linger in fifo
                 usb_serial_jtag_ll_txfifo_flush();
             }
-            // update time of last successful tx to now.
+            //update time of last successful tx to now.
             s_ctx.last_tx_ts = esp_timer_get_time();
             break;
-        }
-        if (!recovered && usb_serial_jtag_try_recover_no_driver()) {
-            recovered = true;
-            s_ctx.last_tx_ts = esp_timer_get_time();
         }
     } while ((esp_timer_get_time() - s_ctx.last_tx_ts) < TX_FLUSH_TIMEOUT_US);
 
@@ -210,10 +179,10 @@ static int usb_serial_jtag_rx_char_no_driver(int fd)
     return c;
 }
 
-static ssize_t usb_serial_jtag_write(__attribute__((unused)) void *ctx, int fd, const void * data, size_t size)
+static ssize_t usb_serial_jtag_write(int fd, const void * data, size_t size)
 {
     if (!usb_serial_jtag_is_connected()) {
-        errno = EIO;
+        // TODO: IDF-14303
         return -1;
     }
     const char *data_c = (const char *)data;
@@ -258,10 +227,10 @@ static void usb_serial_jtag_return_char(int fd, int c)
     s_ctx.peek_char = c;
 }
 
-static ssize_t usb_serial_jtag_read(__attribute__((unused)) void *ctx, int fd, void* data, size_t size)
+static ssize_t usb_serial_jtag_read(int fd, void* data, size_t size)
 {
     if (!usb_serial_jtag_is_connected()) {
-        errno = EIO;
+        // TODO: IDF-14303
         return -1;
     }
     assert(fd == USJ_LOCAL_FD);
@@ -336,19 +305,19 @@ static ssize_t usb_serial_jtag_read(__attribute__((unused)) void *ctx, int fd, v
     return -1;
 }
 
-static int usb_serial_jtag_fstat(__attribute__((unused)) void *ctx, int fd, struct stat * st)
+static int usb_serial_jtag_fstat(int fd, struct stat * st)
 {
     memset(st, 0, sizeof(*st));
     st->st_mode = S_IFCHR;
     return 0;
 }
 
-static int usb_serial_jtag_close(__attribute__((unused)) void *ctx, int fd)
+static int usb_serial_jtag_close(int fd)
 {
     return 0;
 }
 
-static int usb_serial_jtag_fcntl(__attribute__((unused)) void *ctx, int fd, int cmd, int arg)
+static int usb_serial_jtag_fcntl(int fd, int cmd, int arg)
 {
     int result = 0;
     if (cmd == F_GETFL) {
@@ -368,36 +337,27 @@ static int usb_serial_jtag_fcntl(__attribute__((unused)) void *ctx, int fd, int 
 
 static int usb_serial_jtag_wait_tx_done_no_driver(int fd)
 {
-    if (usb_serial_jtag_ll_txfifo_writable()) {
-        s_ctx.tx_stucked = false;
-        usb_serial_jtag_ll_txfifo_flush();
-    }
-    // Wait for the host to have picked up the buffer, but honour the timeout in
-    // case the host is not listening.
-    bool recovered = false;
-    do {
+    usb_serial_jtag_ll_txfifo_flush();
+    //Wait for the host to have picked up the buffer, but honour the timeout in
+    //case the host is not listening.
+    while ((esp_timer_get_time() - s_ctx.last_tx_ts) < TX_FLUSH_TIMEOUT_US) {
         if (usb_serial_jtag_ll_txfifo_writable()) {
-            s_ctx.tx_stucked = false;
             s_ctx.last_tx_ts = esp_timer_get_time();
-            // The last transfer may have been a 64-byte one. Flush again in order to
-            // send a 0-byte packet to indicate the end of the USB transfer, otherwise
-            // those 64 bytes will get stuck in the hosts buffer.
+            //The last transfer may have been a 64-byte one. Flush again in order to
+            //send a 0-byte packet to indicate the end of the USB transfer, otherwise
+            //those 64 bytes will get stuck in the hosts buffer.
             usb_serial_jtag_ll_txfifo_flush();
             return 0;
         }
-        if (!recovered && usb_serial_jtag_try_recover_no_driver()) {
-            recovered = true;
-            s_ctx.last_tx_ts = esp_timer_get_time();
-        }
-    } while ((esp_timer_get_time() - s_ctx.last_tx_ts) < TX_FLUSH_TIMEOUT_US);
-    // Timeout. Host probably isn't listening.
+    }
+    //Timeout. Host probably isn't listening.
     return EIO;
 }
 
-static int usb_serial_jtag_fsync(__attribute__((unused)) void *ctx, int fd)
+static int usb_serial_jtag_fsync(int fd)
 {
     if (!usb_serial_jtag_is_connected()) {
-        errno = EIO;
+        // TODO: IDF-14303
         return -1;
     }
     _lock_acquire_recursive(&s_ctx.write_lock);
@@ -589,7 +549,7 @@ static esp_err_t usb_serial_jtag_end_select(void *end_select_args)
 #endif // CONFIG_VFS_SUPPORT_SELECT
 
 #ifdef CONFIG_VFS_SUPPORT_TERMIOS
-static int usb_serial_jtag_tcsetattr(__attribute__((unused)) void *ctx, int fd, int optional_actions, const struct termios *p)
+static int usb_serial_jtag_tcsetattr(int fd, int optional_actions, const struct termios *p)
 {
     if (p == NULL) {
         errno = EINVAL;
@@ -601,7 +561,7 @@ static int usb_serial_jtag_tcsetattr(__attribute__((unused)) void *ctx, int fd, 
         // nothing to do
         break;
     case TCSADRAIN:
-        usb_serial_jtag_fsync(ctx, fd);
+        usb_serial_jtag_fsync(fd);
         break;
     case TCSAFLUSH:
         // Not applicable.
@@ -621,7 +581,7 @@ static int usb_serial_jtag_tcsetattr(__attribute__((unused)) void *ctx, int fd, 
     return 0;
 }
 
-static int usb_serial_jtag_tcgetattr(__attribute__((unused)) void *ctx, int fd, struct termios *p)
+static int usb_serial_jtag_tcgetattr(int fd, struct termios *p)
 {
     if (p == NULL) {
         errno = EINVAL;
@@ -646,13 +606,13 @@ static int usb_serial_jtag_tcgetattr(__attribute__((unused)) void *ctx, int fd, 
     return 0;
 }
 
-static int usb_serial_jtag_tcdrain(__attribute__((unused)) void *ctx, int fd)
+static int usb_serial_jtag_tcdrain(int fd)
 {
-    usb_serial_jtag_fsync(ctx, fd);
+    usb_serial_jtag_fsync(fd);
     return 0;
 }
 
-static int usb_serial_jtag_tcflush(__attribute__((unused)) void *ctx, int fd, int select)
+static int usb_serial_jtag_tcflush(int fd, int select)
 {
     //Flushing is not supported.
     errno = EINVAL;
@@ -678,21 +638,21 @@ static const esp_vfs_select_ops_t s_vfs_jtag_select = {
 #endif // CONFIG_VFS_SUPPORT_SELECT
 #ifdef CONFIG_VFS_SUPPORT_TERMIOS
 static const esp_vfs_termios_ops_t s_vfs_jtag_termios = {
-    .tcsetattr_p = &usb_serial_jtag_tcsetattr,
-    .tcgetattr_p = &usb_serial_jtag_tcgetattr,
-    .tcdrain_p = &usb_serial_jtag_tcdrain,
-    .tcflush_p = &usb_serial_jtag_tcflush,
+    .tcsetattr = &usb_serial_jtag_tcsetattr,
+    .tcgetattr = &usb_serial_jtag_tcgetattr,
+    .tcdrain = &usb_serial_jtag_tcdrain,
+    .tcflush = &usb_serial_jtag_tcflush,
 };
 #endif // CONFIG_VFS_SUPPORT_TERMIOS
 
 static const esp_vfs_fs_ops_t s_vfs_jtag = {
-    .write_p = &usb_serial_jtag_write,
-    .open_p = &usb_serial_jtag_open,
-    .fstat_p = &usb_serial_jtag_fstat,
-    .close_p = &usb_serial_jtag_close,
-    .read_p = &usb_serial_jtag_read,
-    .fcntl_p = &usb_serial_jtag_fcntl,
-    .fsync_p = &usb_serial_jtag_fsync,
+    .write = &usb_serial_jtag_write,
+    .open = &usb_serial_jtag_open,
+    .fstat = &usb_serial_jtag_fstat,
+    .close = &usb_serial_jtag_close,
+    .read = &usb_serial_jtag_read,
+    .fcntl = &usb_serial_jtag_fcntl,
+    .fsync = &usb_serial_jtag_fsync,
 
 #ifdef CONFIG_VFS_SUPPORT_SELECT
     .select = &s_vfs_jtag_select,
@@ -711,7 +671,7 @@ const esp_vfs_fs_ops_t* esp_vfs_usb_serial_jtag_get_vfs(void)
 esp_err_t usb_serial_jtag_vfs_register(void)
 {
     // "/dev/usb_serial_jtag" unfortunately is too long for vfs
-    return esp_vfs_register_fs("/dev/usbserjtag", &s_vfs_jtag, ESP_VFS_FLAG_STATIC | ESP_VFS_FLAG_CONTEXT_PTR, NULL);
+    return esp_vfs_register_fs("/dev/usbserjtag", &s_vfs_jtag, ESP_VFS_FLAG_STATIC, NULL);
 }
 
 #if CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG
@@ -720,42 +680,13 @@ ESP_SYSTEM_INIT_FN(init_vfs_usj, CORE, BIT(0), 111)
     usb_serial_jtag_vfs_register();
     return ESP_OK;
 }
-
-esp_err_t usb_serial_jtag_vfs_dev_port_init(const esp_console_dev_usb_serial_jtag_config_t *config,
-                                            esp_line_endings_t rx_mode,
-                                            esp_line_endings_t tx_mode)
-{
-    (void)config;
-
-    usb_serial_jtag_vfs_set_rx_line_endings(rx_mode);
-    usb_serial_jtag_vfs_set_tx_line_endings(tx_mode);
-
-    /* Install USB-SERIAL-JTAG driver for interrupt-driven reads and writes */
-    usb_serial_jtag_driver_config_t usb_serial_jtag_config = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
-    esp_err_t ret = usb_serial_jtag_driver_install(&usb_serial_jtag_config);
-    if (ret != ESP_OK) {
-        return ret;
-    }
-
-    /* Tell vfs to use usb-serial-jtag driver */
-    usb_serial_jtag_vfs_use_driver();
-
-    return ESP_OK;
-}
-
-void usb_serial_jtag_vfs_dev_port_deinit(const esp_console_dev_usb_serial_jtag_config_t *config)
-{
-    (void)config;
-    usb_serial_jtag_vfs_use_nonblocking();
-    usb_serial_jtag_driver_uninstall();
-}
-
 #endif
 
 #if CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG
 ESP_SYSTEM_INIT_FN(init_vfs_usj_sec, CORE, BIT(0), 112)
 {
-    esp_vfs_register_fs("/dev/usj", &s_vfs_jtag, ESP_VFS_FLAG_STATIC | ESP_VFS_FLAG_CONTEXT_PTR, NULL);
+    // "/dev/seccondary_usb_serial_jtag" unfortunately is too long for vfs
+    esp_vfs_register_fs("/dev/secondary", &s_vfs_jtag, ESP_VFS_FLAG_STATIC, NULL);
     return ESP_OK;
 }
 #endif
@@ -807,7 +738,6 @@ void usb_serial_jtag_vfs_use_nonblocking(void)
     s_ctx.tx_func = usb_serial_jtag_tx_char_no_driver;
     s_ctx.rx_func = usb_serial_jtag_rx_char_no_driver;
     s_ctx.fsync_func = usb_serial_jtag_wait_tx_done_no_driver;
-    s_ctx.tx_stucked = false;
     _lock_release_recursive(&s_ctx.write_lock);
     _lock_release_recursive(&s_ctx.read_lock);
 }

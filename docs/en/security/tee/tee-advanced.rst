@@ -1,8 +1,6 @@
 ESP-TEE: Advanced Topics
 ========================
 
-:link_to_translation:`zh_CN:[中文]`
-
 .. _tee-detailed-architecture:
 
 Detailed Architecture
@@ -39,7 +37,7 @@ The :doc:`Application Startup Flow <../../api-guides/startup>` is slightly modif
     .. figure:: ../../../_static/esp_tee/esp_tee_boot_seq.png
         :align: center
         :scale: 65%
-        :alt: ESP TEE Boot Sequence for {IDF_TARGET_NAME}
+        :alt: ESP TEE Boot sequence for {IDF_TARGET_NAME}
         :figclass: align-center
 
         ESP-TEE: Boot Sequence for {IDF_TARGET_NAME}
@@ -52,7 +50,7 @@ RISC-V: Privilege Levels
 
 In RISC-V architecture, each hardware thread (hart) operates at a specific privilege level, defined as a mode within one or more Control Status Registers (CSRs). These privilege levels serve as a protective measure, segregating different components within the software stack. Any attempts to execute operations or access assets that are not permitted by the current privilege mode will trigger an exception. The M-mode has the highest privileges and code running in M-mode is usually inherently trusted, as it has low-level access to the machine implementation.
 
-For more information, please refer to the `RISC-V Instruction Set Manual Volume II: Privileged Architecture, Version 1.10 <https://docs.riscv.org/reference/isa/v1.10/_attachments/riscv-privileged.pdf>`_.
+For more information, please refer to the *RISC-V Instruction Set Manual Volume II: Privileged Architecture, Version 1.10*.
 
 Physical Memory Protection (PMP) and Physical Memory Attributes (PMA) Checker
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -63,7 +61,7 @@ The PMP unit allows M-mode software to configure access privileges (read, write,
 
 The PMAC unit enhances security by providing additional permission checks, including configurable memory types and customizable attributes for required memory regions.
 
-For more details, see *{IDF_TARGET_NAME} Technical Reference Manual* > *Physical Memory Protection* and *Physical Memory Attribute (PMA) Checker* [`PDF <{IDF_TARGET_TRM_EN_URL}#riscvcpu>`__].
+For more details, see *{IDF_TARGET_NAME} Technical Reference Manual* > *Physical Memory Protection* [`PDF <{IDF_TARGET_TRM_EN_URL}#subsection.1.8>`__] and *Physical Memory Attribute (PMA) Checker* [`PDF <{IDF_TARGET_TRM_EN_URL}#subsection.1.9>`__].
 
 Access Permission Management (APM)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -121,9 +119,9 @@ When :doc:`Flash Encryption <../flash-encryption>` is enabled, the REE can still
 Additionally with :ref:`Secure Boot <secure_boot-guide>` enabled, any unauthorized modifications to the TEE firmware will be detected during boot, causing signature verification to fail. Thus, the combination of Flash Encryption and Secure Boot provides a robust level of protection suitable for most applications.
 However, do note that while the TEE firmware integrity is protected, other TEE partitions (e.g., :doc:`Secure Storage <tee-sec-storage>`, :ref:`TEE OTA data <tee-ota-data-partition>`) can be modified through direct writes.
 
-For stronger isolation, you can enable :menuitem:`CONFIG_SECURE_TEE_EXT_FLASH_MEMPROT_SPI1`, which completely blocks access to all TEE flash regions via SPI1 for the REE. With this setting, all SPI flash read, write, and erase operations are routed through service calls to the TEE. While this option provides enhanced security, it introduces some performance overhead.
+For stronger isolation, you can enable :ref:`CONFIG_SECURE_TEE_EXT_FLASH_MEMPROT_SPI1`, which completely blocks access to all TEE flash regions via SPI1 for the REE. With this setting, all SPI flash read, write, and erase operations are routed through service calls to the TEE. While this option provides enhanced security, it introduces some performance overhead.
 
-The table below shows the rough time taken to read and write to a 1MB partition in 256B chunks with :doc:`../../api-reference/storage/partition`, highlighting the impact of ESP-TEE and the :menuitem:`CONFIG_SECURE_TEE_EXT_FLASH_MEMPROT_SPI1` configuration.
+The table below shows the rough time taken to read and write to a 1MB partition in 256B chunks with :doc:`../../api-reference/storage/partition`, highlighting the impact of ESP-TEE and the :ref:`CONFIG_SECURE_TEE_EXT_FLASH_MEMPROT_SPI1` configuration.
 
 .. list-table:: Flash Protection: Performance Impact
    :header-rows: 1
@@ -137,11 +135,11 @@ The table below shows the rough time taken to read and write to a 1MB partition 
      - Write Δ (%)
    * - ESP-TEE disabled
      - 262.01
-     - —
-     - —
+     - -
+     - -
      - 3394.23
-     - —
-     - —
+     - -
+     - -
    * - ESP-TEE enabled
      - 279.86
      - +17.85
@@ -166,16 +164,14 @@ The following peripherals are protected using the APM module and accessible only
 
     - Access Permission Management (APM) peripheral
     - Interrupt Controller
-    - eFuse key block used by TEE secure storage (release mode)
+    - eFuse Controller
     - Brownout Detector
     - Super Watchdog Timer (SWDT)
-    - Memory Monitor
-    - RISC-V Trace Encoder
-    :SOC_KEY_MANAGER_SUPPORT_KEY_DEPLOYMENT: - Key Manager and Hardware Unique Key (HUK) module
     :SOC_AES_SUPPORTED: - AES accelerator
     :SOC_SHA_SUPPORTED: - SHA accelerator
     :SOC_ECC_SUPPORTED: - ECC accelerator
     :SOC_HMAC_SUPPORTED: - Hash-Based Message Authentication Code (HMAC) module
+    :SOC_DIG_SIGN_SUPPORTED: - Digital Signature module
 
 .. note::
 
@@ -185,7 +181,6 @@ The following peripherals are protected using the APM module and accessible only
 
       :SOC_MPI_SUPPORTED: - MPI accelerator (RSA)
       :SOC_ECDSA_SUPPORTED: - ECDSA accelerator
-      :SOC_DIG_SIGN_SUPPORTED: - Digital Signature module
 
 Firmware
 ^^^^^^^^
@@ -230,7 +225,7 @@ Once the interrupt is handled in the other execution environment, execution retu
 +-------------------------------------------+---------------------------------------------------------+
 
 .. seqdiag::
-    :caption: ESP-TEE: Handling TEE Interrupts Occurring in REE
+    :caption: ESP-TEE: Handling TEE interrupts occurring in REE
     :align: center
 
     seqdiag esp_tee_m_u_intr {
@@ -259,7 +254,7 @@ Once the interrupt is handled in the other execution environment, execution retu
     :alt: ESP-TEE: Interrupt Handling
     :figclass: align-center
 
-    ESP-TEE: Handling REE Interrupts Occurring in TEE
+    ESP-TEE: Handling REE interrupts occurring in TEE
 
 
 Secure Services
@@ -301,7 +296,7 @@ After the secure service completes, the dispatcher handles the return process an
 
 The convention for the secure service call interface API :cpp:func:`esp_tee_service_call` is defined as follows.
 
-.. list-table:: Secure Service Calling Convention
+.. list-table:: Secure Service calling convention
          :widths: 15 20 40
          :header-rows: 1
 
@@ -374,7 +369,7 @@ Add your custom service call entries to the ``.yml`` file in the following forma
 - ``example_sec_serv_aes_op``: Function name
 - ``5``: Number of arguments
 
-Ensure that the custom service call numbers do not conflict with the :component_file:`default service call table<esp_tee/scripts/{IDF_TARGET_PATH_NAME}/sec_srv_tbl_default.yml>`. The ESP-TEE framework parses the custom service call table along with the default table to generate relevant header files used in applications.
+Ensure that the custom service call numbers does not conflict with the :component_file:`default service call table<esp_tee/scripts/{IDF_TARGET_PATH_NAME}/sec_srv_tbl_default.yml>`. The ESP-TEE framework parses the custom service call table along with the default table to generate relevant header files used in applications.
 
 2. Define the Service Call Implementation
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -393,7 +388,7 @@ Define the function corresponding to the custom service call in the TEE. This fu
 
 The function name should have the prefix ``_ss_`` before the name and must match the name specified in the ``.yml`` file.
 
-For reference, all default service call functions are defined in :component_file:`this file <esp_tee/subproject/main/core/esp_secure_services.c>`.
+For reference, all default service call functions are defined in the :component_file:`file<esp_tee/subproject/main/core/esp_secure_services.c>`.
 
 3. Build-system changes
 ~~~~~~~~~~~~~~~~~~~~~~~

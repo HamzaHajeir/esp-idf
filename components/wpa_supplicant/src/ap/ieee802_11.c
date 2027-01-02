@@ -7,12 +7,9 @@
  */
 
 #include "utils/includes.h"
-#include "utils/common.h"
 #include "common/sae.h"
 #include "common/ieee802_11_defs.h"
-#ifdef ESP_SUPPLICANT
 #include "esp_wifi_driver.h"
-#endif /* ESP_SUPPLICANT */
 #include "ap/wpa_auth.h"
 #include "ap/hostapd.h"
 #include "ap/sta_info.h"
@@ -20,20 +17,10 @@
 #include "ap/pmksa_cache_auth.h"
 #include "ap/comeback_token.h"
 #include "crypto/random.h"
-#ifdef ESP_SUPPLICANT
 #include "esp_wpa3_i.h"
 #include "esp_hostap.h"
-#endif /* ESP_SUPPLICANT */
 
-#if defined(ESP_SUPPLICANT) && defined(CONFIG_OWE_SOFTAP)
-#include "crypto/crypto.h"
-#include "ap/wpa_auth_i.h"
-#include "esp_owe_i.h"
-_Static_assert(sizeof(((struct sta_info *)0)->owe_peer_dh) == OWE_DHIE_LEN,
-               "OWE peer-DH storage must match the wire element size");
-#endif
-
-#if defined(ESP_SUPPLICANT) && defined(CONFIG_SAE) && defined(CONFIG_ESP_WIFI_SOFTAP_SAE_SUPPORT)
+#ifdef CONFIG_SAE
 
 static void sae_set_state(struct sta_info *sta, enum sae_state state,
                           const char *reason)
@@ -66,65 +53,42 @@ static const char * sae_get_password(struct hostapd_data *hapd,
 }
 
 
-static int sae_select_commit_pwe(struct hostapd_data *hapd,
-                                 struct sta_info *sta, u16 status,
-                                 const char **rx_id, int *use_pt,
-                                 const char **password, struct sae_pt **pt)
-{
-    const char *id = NULL;
-    const char *pw;
-    struct sae_pt *selected_pt = NULL;
-    int selected_use_pt = 0;
-
-    if (sta->sae && sta->sae->tmp) {
-        id = sta->sae->tmp->pw_id;
-        selected_use_pt = sta->sae->h2e;
-    }
-
-    if (id && hapd->conf->sae_pwe != SAE_PWE_FORCE_HUNT_AND_PECK)
-        selected_use_pt = 1;
-    else if (status == WLAN_STATUS_SUCCESS)
-        selected_use_pt = 0;
-    else if (status == WLAN_STATUS_SAE_HASH_TO_ELEMENT)
-        selected_use_pt = 1;
-
-    pw = sae_get_password(hapd, sta, id, &selected_pt);
-    if (!pw || (selected_use_pt && !selected_pt))
-        return -1;
-
-    *rx_id = id;
-    *use_pt = selected_use_pt;
-    *password = pw;
-    *pt = selected_pt;
-    return 0;
-}
-
-
 static struct wpabuf *auth_build_sae_commit(struct hostapd_data *hapd,
-        struct sta_info *sta, int update, int status_code,
-        bool prepared_by_worker)
+        struct sta_info *sta, int update, int status_code)
 {
     struct wpabuf *buf;
-    const char *password;
-    const char *rx_id;
-    int use_pt;
-    struct sae_pt *pt;
+    const char *password = NULL;
+    const char *rx_id = NULL;
+    int use_pt = 0;
+    struct sae_pt *pt = NULL;
 
-    if (sae_select_commit_pwe(hapd, sta, status_code, &rx_id, &use_pt,
-                              &password, &pt) < 0) {
+    if (sta->sae->tmp) {
+        rx_id = sta->sae->tmp->pw_id;
+        use_pt = sta->sae->h2e;
+    }
+
+    if (rx_id && hapd->conf->sae_pwe != SAE_PWE_FORCE_HUNT_AND_PECK)
+        use_pt = 1;
+    else if (status_code == WLAN_STATUS_SUCCESS)
+        use_pt = 0;
+    else if (status_code == WLAN_STATUS_SAE_HASH_TO_ELEMENT)
+        use_pt = 1;
+
+    password = sae_get_password(hapd, sta, rx_id, &pt);
+    if (!password || (use_pt && !pt)) {
         wpa_printf(MSG_DEBUG, "SAE: No password available");
         return NULL;
     }
 
-    if (update && !prepared_by_worker && use_pt &&
+    if (update && use_pt &&
         sae_prepare_commit_pt(sta->sae, pt, hapd->own_addr, sta->addr,
                   NULL, NULL) < 0) {
         return NULL;
     }
 
-    if (update && !prepared_by_worker && !use_pt &&
+    if (update && !use_pt &&
         sae_prepare_commit(hapd->own_addr, sta->addr,
-                (u8 *) password, os_strlen(password),
+                (u8 *) password, os_strlen((const char *)password),
                 sta->sae) < 0) {
         wpa_printf(MSG_DEBUG, "SAE: Could not pick PWE");
         return NULL;
@@ -143,38 +107,6 @@ static struct wpabuf *auth_build_sae_commit(struct hostapd_data *hapd,
 
     return buf;
 }
-
-
-/*
- * Return the same PWE selection used by auth_build_sae_commit() to the crypto
- * worker. Keeping selection in one helper prevents the worker from deriving a
- * different PWE than the Commit that the Wi-Fi task later serializes.
- */
-#ifdef ESP_SUPPLICANT
-int sae_offload_get_pwe_params(struct hostapd_data *hapd, struct sta_info *sta,
-                               u16 status, bool *use_pt,
-                               const u8 **password, size_t *password_len,
-                               const struct sae_pt **pt)
-{
-    const char *rx_id;
-    const char *pw;
-    struct sae_pt *selected_pt;
-    int selected_use_pt;
-
-    if (sae_select_commit_pwe(hapd, sta, status, &rx_id, &selected_use_pt,
-                              &pw, &selected_pt) < 0) {
-        wpa_printf(MSG_DEBUG, "SAE: No password available for offload");
-        return -1;
-    }
-
-    (void) rx_id;
-    *use_pt = selected_use_pt;
-    *password = (const u8 *) pw;
-    *password_len = os_strlen(pw);
-    *pt = selected_pt;
-    return 0;
-}
-#endif /* ESP_SUPPLICANT */
 
 
 static struct wpabuf *auth_build_sae_confirm(struct hostapd_data *hapd,
@@ -198,15 +130,13 @@ static struct wpabuf *auth_build_sae_confirm(struct hostapd_data *hapd,
 
 static int auth_sae_send_commit(struct hostapd_data *hapd,
                                 struct sta_info *sta,
-                                const u8 *bssid, int update, int status_code,
-                                bool prepared_by_worker)
+                                const u8 *bssid, int update, int status_code)
 {
     struct wpabuf *data;
     int reply_res;
     u16 status;
 
-    data = auth_build_sae_commit(hapd, sta, update, status_code,
-                                 prepared_by_worker);
+    data = auth_build_sae_commit(hapd, sta, update, status_code);
     if (!data && sta->sae->tmp && sta->sae->tmp->pw_id) {
         return WLAN_STATUS_UNKNOWN_PASSWORD_IDENTIFIER;
     }
@@ -220,12 +150,18 @@ static int auth_sae_send_commit(struct hostapd_data *hapd,
         status = WLAN_STATUS_SUCCESS;
     }
 
-    reply_res = esp_send_sae_auth_reply(hapd, sta->addr, bssid, WLAN_AUTH_SAE, 1,
+#ifdef ESP_SUPPLICANT
+    if (sta->remove_pending) {
+        reply_res = -1;
+    } else {
+        reply_res = esp_send_sae_auth_reply(hapd, sta->addr, bssid, WLAN_AUTH_SAE, 1,
                                         status, wpabuf_head(data),
                                         wpabuf_len(data));
+    }
+#endif /* ESP_SUPPLICANT */
 
     wpabuf_free(data);
-    return (reply_res == ESP_OK) ? WLAN_STATUS_SUCCESS : WLAN_STATUS_UNSPECIFIED_FAILURE;
+    return reply_res;
 }
 
 static int auth_sae_send_confirm(struct hostapd_data *hapd,
@@ -241,11 +177,16 @@ static int auth_sae_send_confirm(struct hostapd_data *hapd,
     }
 
 #ifdef ESP_SUPPLICANT
-    if (sta->sae_data)
-        wpabuf_free(sta->sae_data);
-    sta->sae_data = data;
-    reply_res = 0;
-    /* confirm is sent in later stage when all the required processing for a sta is done*/
+    if (sta->remove_pending) {
+        reply_res = -1;
+        wpabuf_free(data);
+    } else {
+        if (sta->sae_data)
+            wpabuf_free(sta->sae_data);
+        sta->sae_data = data;
+        reply_res = 0;
+        /* confirm is sent in later stage when all the required processing for a sta is done*/
+    }
 #else
     wpabuf_free(data);
 #endif /* ESP_SUPPLICANT */
@@ -264,19 +205,9 @@ static int use_sae_anti_clogging(struct hostapd_data *hapd)
     }
 
     for (sta = hapd->sta_list; sta; sta = sta->next) {
-        bool pending;
-
-#ifdef ESP_SUPPLICANT
-        pending = sta->crypto_busy ||
-                  (sta->sae &&
-                   (sta->sae->state == SAE_COMMITTED ||
-                    sta->sae->state == SAE_CONFIRMED));
-#else
-        pending = sta->sae &&
-                  (sta->sae->state == SAE_COMMITTED ||
-                   sta->sae->state == SAE_CONFIRMED);
-#endif /* ESP_SUPPLICANT */
-        if (pending) {
+        if (sta->sae &&
+            (sta->sae->state == SAE_COMMITTED ||
+             sta->sae->state == SAE_CONFIRMED)) {
             open++;
         }
         if (open >= hapd->conf->sae_anti_clogging_threshold) {
@@ -307,61 +238,26 @@ static int sae_check_big_sync(struct hostapd_data *hapd, struct sta_info *sta)
 }
 
 
-#ifdef ESP_SUPPLICANT
-bool sae_offload_drop_excess_confirmed_sync(struct hostapd_data *hapd,
-                                            struct sta_info *sta)
-{
-    return hapd && sta && sta->sae &&
-           sta->sae->state == SAE_CONFIRMED &&
-           sae_check_big_sync(hapd, sta) != 0;
-}
-
-
-#endif /* ESP_SUPPLICANT */
-
-
 void sae_accept_sta(struct hostapd_data *hapd, struct sta_info *sta)
 {
     sta->flags |= WLAN_STA_AUTH;
+
+#ifdef ESP_SUPPLICANT
+    sta->sae_commit_processing = false;
+#endif /* ESP_SUPPLICANT */
 
     sta->auth_alg = WLAN_AUTH_SAE;
     sta->sae->peer_commit_scalar_accepted = sta->sae->peer_commit_scalar;
     sta->sae->peer_commit_scalar = NULL;
     sae_set_state(sta, SAE_ACCEPTED, "Accept Confirm");
-    /*
-     * ESP SoftAP notifies the Wi-Fi driver after Confirm verification. The
-     * candidate must not evict a live association's PMKSA until that
-     * notification succeeds (or rollback would destroy the old cache entry).
-     * The offload completion path installs the PMKSA on successful notify.
-     */
-#if !defined(ESP_SUPPLICANT) || !defined(CONFIG_ESP_WIFI_SOFTAP_SAE_SUPPORT)
     wpa_auth_pmksa_add_sae(hapd->wpa_auth, sta->addr,
-                           sta->sae->pmk, sta->sae->pmk_len,
-                           sta->sae->pmkid, false, sta->sae->akmp);
-#endif
-}
-
-
-static void sae_update_commit_h2e_mode(struct hostapd_data *hapd,
-                                       struct sta_info *sta,
-                                       u16 status_code)
-{
-    if (!hapd || !hapd->conf || !sta || !sta->sae || !sta->sae->tmp) {
-        return;
-    }
-    if (sta->sae->tmp->pw_id &&
-            hapd->conf->sae_pwe != SAE_PWE_FORCE_HUNT_AND_PECK) {
-        sta->sae->h2e = 1;
-    } else {
-        sta->sae->h2e = status_code == WLAN_STATUS_SAE_HASH_TO_ELEMENT;
-    }
+                           sta->sae->pmk, sta->sae->pmk_len, sta->sae->pmkid, false, sta->sae->akmp);
 }
 
 
 static int sae_sm_step(struct hostapd_data *hapd, struct sta_info *sta,
                        const u8 *bssid, u8 auth_transaction, u16 status_code,
-                       int allow_reuse, bool prepared_by_worker,
-                       bool processed_by_worker, int *sta_removed)
+                       int allow_reuse, int *sta_removed)
 {
     int ret = WLAN_STATUS_SUCCESS;
     *sta_removed = 0;
@@ -376,10 +272,13 @@ static int sae_sm_step(struct hostapd_data *hapd, struct sta_info *sta,
     switch (sta->sae->state) {
     case SAE_NOTHING:
         if (auth_transaction == 1) {
-            sae_update_commit_h2e_mode(hapd, sta, status_code);
+            if (sta->sae->tmp) {
+                sta->sae->h2e =
+                    (status_code ==
+                     WLAN_STATUS_SAE_HASH_TO_ELEMENT);
+            }
             ret = auth_sae_send_commit(hapd, sta, bssid,
-                                       !allow_reuse, status_code,
-                                       prepared_by_worker);
+                                       !allow_reuse, status_code);
 
             if (ret) {
                 return ret;
@@ -387,7 +286,7 @@ static int sae_sm_step(struct hostapd_data *hapd, struct sta_info *sta,
 
             sae_set_state(sta, SAE_COMMITTED, "Sent Commit");
 
-            if (!processed_by_worker && sae_process_commit(sta->sae) < 0) {
+            if (sae_process_commit(sta->sae) < 0) {
                 return WLAN_STATUS_UNSPECIFIED_FAILURE;
             }
 
@@ -398,7 +297,7 @@ static int sae_sm_step(struct hostapd_data *hapd, struct sta_info *sta,
         break;
     case SAE_COMMITTED:
         if (auth_transaction == 1) {
-            if (!processed_by_worker && sae_process_commit(sta->sae) < 0) {
+            if (sae_process_commit(sta->sae) < 0) {
                 return WLAN_STATUS_UNSPECIFIED_FAILURE;
             }
 
@@ -410,7 +309,7 @@ static int sae_sm_step(struct hostapd_data *hapd, struct sta_info *sta,
             sta->sae->sync = 0;
         } else {
             /*
-             * For infrastructure BSS, send the postponed Confirm from
+             * For instructure BSS, send the postponed Confirm from
              * Nothing -> Confirmed transition that was reduced to
              * Nothing -> Committed above.
              */
@@ -427,8 +326,7 @@ static int sae_sm_step(struct hostapd_data *hapd, struct sta_info *sta,
              * additional events.
              */
             return sae_sm_step(hapd, sta, bssid, auth_transaction,
-                               WLAN_STATUS_SUCCESS, 0, false, false,
-                               sta_removed);
+                               WLAN_STATUS_SUCCESS, 0, sta_removed);
         }
         break;
     case SAE_CONFIRMED:
@@ -439,13 +337,13 @@ static int sae_sm_step(struct hostapd_data *hapd, struct sta_info *sta,
             sta->sae->sync++;
 
             ret = auth_sae_send_commit(hapd, sta, bssid, 1,
-                    status_code, prepared_by_worker);
+                    status_code);
 
             if (ret) {
                 return ret;
             }
 
-            if (!processed_by_worker && sae_process_commit(sta->sae) < 0) {
+            if (sae_process_commit(sta->sae) < 0) {
                 return WLAN_STATUS_UNSPECIFIED_FAILURE;
             }
 
@@ -463,13 +361,13 @@ static int sae_sm_step(struct hostapd_data *hapd, struct sta_info *sta,
         if (auth_transaction == 1) {
             wpa_printf(MSG_DEBUG, "SAE: Start reauthentication");
             ret = auth_sae_send_commit(hapd, sta, bssid, 1,
-                    status_code, prepared_by_worker);
+                    status_code);
             if (ret) {
                 return ret;
             }
             sae_set_state(sta, SAE_COMMITTED, "Sent Commit");
 
-            if (!processed_by_worker && sae_process_commit(sta->sae) < 0) {
+            if (sae_process_commit(sta->sae) < 0) {
                 return WLAN_STATUS_UNSPECIFIED_FAILURE;
             }
 
@@ -513,8 +411,8 @@ static int sae_status_success(struct hostapd_data *hapd, u16 status_code)
 
 static int sae_is_group_enabled(struct hostapd_data *hapd, int group)
 {
-    int *groups = hapd->conf->sae_groups;
-    int default_groups[] = ESP_SUPPORTED_GROUPS_INIT;
+    int *groups = NULL;
+    int default_groups[] = { 19, 0 };
     int i;
 
     if (!groups) {
@@ -570,132 +468,276 @@ static int check_sae_rejected_groups(struct hostapd_data *hapd,
 }
 
 
-/* ESP SoftAP offload bridge; keep the SAE state machine local to this file. */
-void esp_sae_set_state(struct sta_info *sta, int state, const char *reason)
-{
-    sae_set_state(sta, (enum sae_state) state, reason);
-}
-
-int esp_sae_status_success(struct hostapd_data *hapd, u16 status_code)
-{
-    return sae_status_success(hapd, status_code);
-}
-
-int esp_sae_use_anti_clogging(struct hostapd_data *hapd)
-{
-    return use_sae_anti_clogging(hapd);
-}
-
-int esp_sae_check_rejected_groups(struct hostapd_data *hapd,
-                                  struct sae_data *sae)
-{
-    return check_sae_rejected_groups(hapd, sae);
-}
-
-int esp_sae_sm_step(struct hostapd_data *hapd, struct sta_info *sta,
-                    const u8 *bssid, u8 auth_transaction, u16 status_code,
-                    int allow_reuse, bool prepared_by_worker,
-                    bool processed_by_worker, int *sta_removed)
-{
-    return sae_sm_step(hapd, sta, bssid, auth_transaction, status_code,
-                       allow_reuse, prepared_by_worker, processed_by_worker,
-                       sta_removed);
-}
-
-
 int handle_auth_sae(struct hostapd_data *hapd, struct sta_info *sta,
                     u8 *buf, size_t len, u8 *bssid,
                     u16 auth_transaction, u16 status)
 {
-    u16 resp = WLAN_STATUS_SUCCESS;
+    int resp =  WLAN_STATUS_SUCCESS;
+    struct wpabuf *data = NULL;
+    int *groups = hapd->conf->sae_groups;
+    int default_group[] = { IANA_SECP256R1, 0};
+    const u8 *pos, *end;
     int sta_removed = 0;
 
-#ifdef ESP_SUPPLICANT
-    if (auth_transaction == SAE_MSG_COMMIT) {
-        /*
-         * SoftAP Commits must enter through wpa3_hostap_handle_auth(), which
-         * queues them for deferred peer-point validation and worker crypto.
-         * Calling this Confirm-only entry point on a Commit would otherwise
-         * bypass that validation and run expensive EC operations on Wi-Fi IPC.
-         */
-        wpa_printf(MSG_ERROR,
-                   "SAE: rejected Commit on Confirm-only authentication path");
-        wpa3_sae_send_auth_reply_tail(hapd, sta, buf, len, bssid,
-                                 auth_transaction,
-                                 WLAN_STATUS_UNSPECIFIED_FAILURE, NULL);
-        return WLAN_STATUS_UNSPECIFIED_FAILURE;
+    if (!groups) {
+        groups = default_group;
     }
-#endif /* ESP_SUPPLICANT */
 
-    /* Confirm (transaction 2) and unexpected transactions are cheap and are
-     * always handled inline on the Wi-Fi task. */
     if (!sta->sae) {
-        wpa_printf(MSG_DEBUG, "SAE: Unexpected Status Code %u", status);
-        wpa3_sae_send_auth_reply_tail(hapd, sta, buf, len, bssid, auth_transaction,
-                                 WLAN_STATUS_UNSPECIFIED_FAILURE, NULL);
-        return WLAN_STATUS_UNSPECIFIED_FAILURE;
+        if (auth_transaction != 1 ||
+            !sae_status_success(hapd, status)) {
+            wpa_printf(MSG_DEBUG, "SAE: Unexpected Status Code %u",
+                   status);
+            resp = WLAN_STATUS_UNSPECIFIED_FAILURE;
+            goto reply;
+        }
+        sta->sae = os_zalloc(sizeof(*sta->sae));
+        if (!sta->sae) {
+            resp = WLAN_STATUS_AP_UNABLE_TO_HANDLE_NEW_STA;
+            goto remove_sta;
+        }
+        sae_set_state(sta, SAE_NOTHING, "Init");
+        sta->sae->sync = 0;
     }
+    if (auth_transaction == 1) {
+        const u8 *token = NULL;
+        size_t token_len = 0;
+        int allow_reuse = 0;
 
-    if (auth_transaction == 2) {
-        const u8 *var;
-        size_t var_len;
-        u16 peer_send_confirm;
-
-        if (status != WLAN_STATUS_SUCCESS) {
-            return WLAN_STATUS_SUCCESS;
+        if (!sae_status_success(hapd, status)) {
+            goto remove_sta;
         }
 
-        var = buf;
-        var_len = len;
-        if (var_len < 2) {
+        if (sta->sae->state == SAE_COMMITTED) {
+            /* This is needed in the infrastructure BSS case to
+             * address a sequence where a STA entry may remain in
+             * hostapd across two attempts to do SAE authentication
+             * by the same STA. The second attempt may end up trying
+             * to use a different group and that would not be
+             * allowed if we remain in Committed state with the
+             * previously set parameters. */
+            pos = buf;
+            end = buf + len;
+            if (end - pos >= (int) sizeof(le16) &&
+                sae_group_allowed(sta->sae, groups,
+                          WPA_GET_LE16(pos)) ==
+                WLAN_STATUS_SUCCESS) {
+                /* Do not waste resources deriving the same PWE
+                 * again since the same group is reused. */
+                sae_set_state(sta, SAE_NOTHING,
+                              "Allow previous PWE to be reused");
+                allow_reuse = 1;
+            } else {
+                sae_set_state(sta, SAE_NOTHING,
+                              "Clear existing state to allow restart");
+                sae_clear_data(sta->sae);
+            }
+        }
+
+        resp = sae_parse_commit(sta->sae, buf, len, &token, &token_len, default_group,
+                status == WLAN_STATUS_SAE_HASH_TO_ELEMENT);
+        if (resp == SAE_SILENTLY_DISCARD) {
+            wpa_printf(MSG_DEBUG,
+                       "SAE: Drop commit message from " MACSTR " due to reflection attack",
+                       MAC2STR(sta->addr));
+            resp = WLAN_STATUS_SUCCESS;
+            goto remove_sta;
+        }
+
+        if (resp == WLAN_STATUS_UNKNOWN_PASSWORD_IDENTIFIER) {
+            sae_set_state(sta, SAE_NOTHING,
+                          "Unknown Password Identifier");
+            goto remove_sta;
+        }
+
+        if (token &&
+            check_comeback_token(hapd->comeback_key,
+                     hapd->comeback_pending_idx, sta->addr,
+                     token, token_len) < 0) {
+            wpa_printf(MSG_DEBUG, "SAE: Drop commit message with "
+                       "incorrect token from " MACSTR,
+                       MAC2STR(sta->addr));
+            resp = WLAN_STATUS_UNSPECIFIED_FAILURE;
+            goto remove_sta;
+        }
+
+        if (check_sae_rejected_groups(hapd, sta->sae)) {
             resp = WLAN_STATUS_UNSPECIFIED_FAILURE;
             goto reply;
         }
 
-        peer_send_confirm = WPA_GET_LE16(var);
-
-        if (sta->sae->state == SAE_ACCEPTED &&
-                (peer_send_confirm <= sta->sae->rc ||
-                 peer_send_confirm == 0xffff)) {
-            wpa_printf(MSG_DEBUG,
-                       "SAE: Silently ignore unexpected Confirm from peer "
-                       MACSTR " (peer-send-confirm=%u Rc=%u)",
-                       MAC2STR(sta->addr), peer_send_confirm, sta->sae->rc);
-            return 0;
-        }
-
-        if (sae_check_confirm(sta->sae, buf, len) < 0) {
-            wifi_event_ap_wrong_password_t evt = {0};
-            resp = WLAN_STATUS_CHALLENGE_FAIL;
-            os_memcpy(evt.mac, bssid, ETH_ALEN);
-            esp_event_post(WIFI_EVENT, WIFI_EVENT_AP_WRONG_PASSWORD, &evt,
-                           sizeof(evt), 0);
+        if (resp != WLAN_STATUS_SUCCESS) {
             goto reply;
         }
-        sta->sae->rc = peer_send_confirm;
 
-        resp = sae_sm_step(hapd, sta, bssid, auth_transaction, status, 0,
-                           false, false, &sta_removed);
-    } else {
-        wpa_printf(MSG_ERROR,
-                   "unexpected SAE authentication transaction %u (status=%u )",
-                   auth_transaction, status);
+        if (!token && use_sae_anti_clogging(hapd) && !allow_reuse) {
+            int h2e = 0;
+
+            wpa_printf(MSG_DEBUG,
+                       "SAE: Request anti-clogging token from "
+                       MACSTR, MAC2STR(sta->addr));
+            if (sta->sae->tmp)
+                h2e = sta->sae->h2e;
+            if (status == WLAN_STATUS_SAE_HASH_TO_ELEMENT)
+                h2e = 1;
+            data = auth_build_token_req(
+                &hapd->last_comeback_key_update,
+                hapd->comeback_key,
+                hapd->comeback_idx,
+                hapd->comeback_pending_idx,
+                sizeof(hapd->comeback_pending_idx),
+                sta->sae->group,
+                sta->addr, h2e);
+            resp = WLAN_STATUS_ANTI_CLOGGING_TOKEN_REQ;
+
+#ifdef ESP_SUPPLICANT
+            sta->sae_commit_processing = false;
+#endif /* ESP_SUPPLICANT */
+
+            goto reply;
+        }
+
+        resp = sae_sm_step(hapd, sta, bssid, auth_transaction,
+                           status, allow_reuse, &sta_removed);
+    } else if (auth_transaction == 2) {
         if (status != WLAN_STATUS_SUCCESS) {
-            return WLAN_STATUS_SUCCESS;
+            goto remove_sta;
+        }
+
+       const u8 *var;
+       size_t var_len;
+       u16 peer_send_confirm;
+
+       var = buf;
+       var_len = len;
+       if (var_len < 2) {
+           resp = WLAN_STATUS_UNSPECIFIED_FAILURE;
+           goto reply;
+       }
+
+       peer_send_confirm = WPA_GET_LE16(var);
+
+       if (sta->sae->state == SAE_ACCEPTED &&
+               (peer_send_confirm <= sta->sae->rc ||
+                peer_send_confirm == 0xffff)) {
+           wpa_printf(MSG_DEBUG,
+                      "SAE: Silently ignore unexpected Confirm from peer "
+                      MACSTR
+                      " (peer-send-confirm=%u Rc=%u)",
+                      MAC2STR(sta->addr),
+                      peer_send_confirm, sta->sae->rc);
+           return 0;
+       }
+
+       if (sae_check_confirm(sta->sae, buf, len) < 0) {
+           resp = WLAN_STATUS_CHALLENGE_FAIL;
+           wifi_event_ap_wrong_password_t evt = {0};
+           os_memcpy(evt.mac, bssid, ETH_ALEN);
+           esp_event_post(WIFI_EVENT, WIFI_EVENT_AP_WRONG_PASSWORD, &evt,
+                    sizeof(evt), 0);
+           goto reply;
+       }
+       sta->sae->rc = peer_send_confirm;
+
+        resp = sae_sm_step(hapd, sta, bssid, auth_transaction,
+                           status, 0, &sta_removed);
+    } else {
+        wpa_printf(MSG_ERROR, "unexpected SAE authentication transaction %u (status=%u )", auth_transaction, status);
+        if (status != WLAN_STATUS_SUCCESS) {
+            goto remove_sta;
         }
         resp = WLAN_STATUS_UNKNOWN_AUTH_TRANSACTION;
     }
-
 reply:
-    if (!sta_removed) {
-        wpa3_sae_send_auth_reply_tail(hapd, sta, buf, len, bssid, auth_transaction,
-                                 resp, NULL);
+    if (!sta_removed && resp != WLAN_STATUS_SUCCESS) {
+        pos = buf;
+        end = buf + len;
+
+        /* Copy the Finite Cyclic Group field from the request if we
+         * rejected it as unsupported group. */
+        if (resp == WLAN_STATUS_FINITE_CYCLIC_GROUP_NOT_SUPPORTED &&
+                !data && end - pos >= 2) {
+            data = wpabuf_alloc_copy(pos, 2);
+        }
+#ifdef ESP_SUPPLICANT
+        if (!sta->remove_pending) {
+            esp_send_sae_auth_reply(hapd, bssid, bssid, WLAN_AUTH_SAE,
+                                    auth_transaction, resp,
+                                    data ? wpabuf_head(data) : (u8 *) "",
+                                    data ? wpabuf_len(data) : 0);
+        }
+#endif /* ESP_SUPPLICANT */
+
     }
+remove_sta:
+    wpabuf_free(data);
     return resp;
 }
 
 
-#endif /* ESP_SUPPLICANT && CONFIG_SAE && CONFIG_ESP_WIFI_SOFTAP_SAE_SUPPORT */
+int auth_sae_queue(struct hostapd_data *hapd,
+                    u8 *buf, size_t len, u8 *bssid, u16 status, u32 auth_transaction)
+{
+    struct hostapd_sae_commit_queue *q, *q2;
+    unsigned int queue_len;
+
+    queue_len = dl_list_len(&hapd->sae_commit_queue);
+    if (queue_len >= hapd->conf->max_num_sta) {
+        wpa_printf(MSG_DEBUG,
+                   "SAE: No more room in message queue - drop the new frame from "
+                   MACSTR, MAC2STR(bssid));
+        return 0;
+    }
+
+    wpa_printf(MSG_DEBUG, "SAE: Queue Authentication message from "
+               MACSTR " for processing (queue_len %u)", MAC2STR(bssid),
+               queue_len);
+    q = os_zalloc(sizeof(*q) + len);
+    if (!q) {
+        return -1;
+    }
+
+    q->len = len;
+    os_memcpy(q->msg, buf, len);
+    os_memcpy(q->bssid, bssid, ETH_ALEN);
+    q->auth_transaction = auth_transaction;
+    q->status = status;
+    /* Check whether there is already a queued Authentication frame from the
+     * same station with the same transaction number and if so, replace that
+     * queue entry with the new one. This avoids issues with a peer that
+     * sends multiple times (e.g., due to frequent SAE retries). There is no
+     * point in us trying to process the old attempts after a new one has
+     * obsoleted them. */
+    dl_list_for_each(q2, &hapd->sae_commit_queue,
+                     struct hostapd_sae_commit_queue, list) {
+        if (os_memcmp(bssid, q2->bssid, ETH_ALEN) == 0 &&
+            auth_transaction == q2->auth_transaction) {
+            wpa_printf(MSG_DEBUG,
+                       "SAE: Replace queued message from same STA with same transaction number");
+            dl_list_add(&q2->list, &q->list);
+            dl_list_del(&q2->list);
+            os_free(q2);
+            goto queued;
+        }
+    }
+
+    /* No pending identical entry, so add to the end of the queue */
+    dl_list_add_tail(&hapd->sae_commit_queue, &q->list);
+
+queued:
+
+#ifdef ESP_SUPPLICANT
+    /* posting event to the task to handle commit */
+    if (wpa3_hostap_post_evt(SIG_WPA3_RX_COMMIT, 0) != 0) {
+        wpa_printf(MSG_ERROR, "failed to queue commit build event");
+        return -1;
+    }
+    return 0;
+#endif /* ESP_SUPPLICANT */
+
+}
+
+#endif /* CONFIG_SAE */
 
 u16 wpa_res_to_status_code(enum wpa_validate_result res)
 {
@@ -729,27 +771,3 @@ u16 wpa_res_to_status_code(enum wpa_validate_result res)
     }
     return WLAN_STATUS_INVALID_IE;
 }
-
-#if defined(ESP_SUPPLICANT) && defined(CONFIG_OWE_SOFTAP)
-
-int wpa_auth_pmksa_add2(struct wpa_authenticator *wpa_auth, const u8 *addr,
-                        const u8 *pmk, size_t pmk_len, const u8 *pmkid,
-                        int session_timeout, int akmp, const u8 *dpp_pkhash)
-{
-    if (!wpa_auth || wpa_auth->conf.disable_pmksa_caching)
-        return -1;
-
-    struct rsn_pmksa_cache_entry *entry;
-
-    wpa_hexdump_key(MSG_DEBUG, "RSN: Cache PMK (3)", pmk, pmk_len);
-    entry = pmksa_cache_auth_add(wpa_auth->pmksa, pmk, pmk_len, pmkid,
-                             NULL, 0, wpa_auth->addr, addr, session_timeout,
-                             NULL, akmp);
-    if (!entry)
-        return -1;
-
-    return 0;
-}
-
-
-#endif /* ESP_SUPPLICANT && CONFIG_OWE_SOFTAP */

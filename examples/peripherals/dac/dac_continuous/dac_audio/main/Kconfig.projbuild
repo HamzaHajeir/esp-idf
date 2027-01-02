@@ -12,11 +12,10 @@ menu "Example Configuration"
             bool "Asynchronous transmitting"
     endchoice
 
-    config EXAMPLE_AUDIO_WAV_FILE
-        string "WAV file name"
-        default "stereo_test_audio.wav"
+    config EXAMPLE_AUDIO_SAMPLE_RATE
+        int "The audio sample rate (Unit: Hz)"
+        default 48000
         help
-            WAV file under the example tools/ directory. It is converted to a DAC
-            code table at build time.
+            The audio sample rate
 
 endmenu

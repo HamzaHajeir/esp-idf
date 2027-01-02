@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2017-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2017-2024 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -10,7 +10,6 @@
 #include "ble_hidd.h"
 #include "esp_private/esp_hidd_private.h"
 #include "esp_log.h"
-#include "freertos/semphr.h"
 
 #include <assert.h>
 #include <string.h>
@@ -28,9 +27,6 @@
 #include "services/dis/ble_svc_dis.h"
 #include "services/sps/ble_svc_sps.h"
 
-void ble_hs_lock(void);
-void ble_hs_unlock(void);
-
 #if CONFIG_BT_NIMBLE_HID_SERVICE
 
 static const char *TAG = "NIMBLE_HIDD";
@@ -39,56 +35,6 @@ static const char *TAG = "NIMBLE_HIDD";
 typedef struct esp_ble_hidd_dev_s esp_ble_hidd_dev_t;
 // there can be only one BLE HID device
 static esp_ble_hidd_dev_t *s_dev = NULL;
-/* Created on first init and never deleted: a NimBLE host task callback may be
- * blocked on it while deinit runs, so deleting it would leave that task waiting
- * on a freed mutex. */
-static SemaphoreHandle_t s_hidd_mutex = NULL;
-static bool s_gap_listener_registered = false;
-static void (*s_prev_reset_cb)(int reason) = NULL;
-static void (*s_prev_sync_cb)(void) = NULL;
-static struct ble_gap_event_listener nimble_gap_event_listener;
-static void nimble_host_synced(void);
-void nimble_host_reset(int reason);
-static void nimble_report_write_cb(uint16_t attr_handle, uint8_t report_type, uint8_t report_id,
-                                   const uint8_t *data, uint16_t len);
-static void nimble_char_write_cb(uint16_t attr_handle, uint16_t char_uuid16, uint8_t value);
-
-static inline void lock_hidd(void)
-{
-    if (s_hidd_mutex) {
-        xSemaphoreTake(s_hidd_mutex, portMAX_DELAY);
-    }
-}
-
-static inline void unlock_hidd(void)
-{
-    if (s_hidd_mutex) {
-        xSemaphoreGive(s_hidd_mutex);
-    }
-}
-
-/* Number of callbacks posting to the HID event loop; protected by s_hidd_mutex.
- * Deinit waits for it to reach zero before deleting the event loop. */
-static int s_posts_in_flight = 0;
-
-/* Called with s_hidd_mutex held; returns with it released. The event is posted
- * without the mutex, so a full event queue cannot block other users of it, such
- * as an event handler calling esp_hidd_dev_battery_set(). */
-static void post_event_and_unlock(esp_event_loop_handle_t loop, esp_hidd_event_t id,
-                                  const void *data, size_t size)
-{
-    s_posts_in_flight++;
-    unlock_hidd();
-    esp_event_post_to(loop, ESP_HIDD_EVENTS, id, (void *)data, size, portMAX_DELAY);
-    lock_hidd();
-    s_posts_in_flight--;
-    unlock_hidd();
-}
-/** service index is used to identify the hid service instance
-    of the registered characteristic.
-    Assuming the first instance of the hid service is registered first.
-    Increment service index as the hid services get registered */
-static int service_index = -1;
 
 typedef hidd_report_item_t hidd_le_report_item_t;
 
@@ -109,7 +55,6 @@ struct esp_ble_hidd_dev_s {
 
     bool                        connected;
     uint16_t                    conn_id;
-    uint16_t                    sub_conn_id; // connection the reports' CCCD state belongs to
 
     uint8_t                     control;    // 0x00 suspend, 0x01 suspend off
     uint8_t                     protocol;   // 0x00 boot, 0x01 report
@@ -140,10 +85,7 @@ static int create_hid_db(int device_index)
     /* fill hid info */
     memcpy(&hparams.hid_info, hidInfo, sizeof hparams.hid_info);
 
-    if (s_dev->devices[device_index].reports_map.len > REPORT_MAP_SIZE) {
-        ESP_LOGE(TAG, "Report map too large (%d > %d); aborting", s_dev->devices[device_index].reports_map.len, REPORT_MAP_SIZE);
-        return ESP_FAIL;
-    }
+    /* fill report map */
     memcpy(&hparams.report_map, (uint8_t *)s_dev->devices[device_index].reports_map.data, s_dev->devices[device_index].reports_map.len);
     hparams.report_map_len = s_dev->devices[device_index].reports_map.len;
     hparams.external_rpt_ref = BLE_SVC_BAS_UUID16;
@@ -155,10 +97,6 @@ static int create_hid_db(int device_index)
     for (uint8_t i = 0; i < s_dev->devices[device_index].reports_len; i++) {
         hidd_le_report_item_t *report = &s_dev->devices[device_index].reports[i];
         if (report->protocol_mode == ESP_HID_PROTOCOL_MODE_REPORT) {
-            if (report_mode_rpts >= MAX_REPORTS) {
-                ESP_LOGE(TAG, "Too many report-mode reports (%d >= MAX_REPORTS); truncating", report_mode_rpts);
-                break;
-            }
             /* only consider report mode reports, all boot mode reports will be registered by default */
             if (report->report_type == ESP_HID_REPORT_TYPE_INPUT) {
                 /* Input Report */
@@ -221,10 +159,6 @@ static int nimble_hid_start_gatts(void)
 {
     int rc = ESP_OK;
 
-    /* Clear HID service state left from an earlier NimBLE host instance; the
-     * GATT table has not been started yet, so nothing references it. */
-    ble_svc_hid_reset();
-
     ble_svc_gap_init();
     ble_svc_gatt_init();
     ble_svc_sps_init(0, 0); // initialize with 0
@@ -247,41 +181,8 @@ static int nimble_hid_stop_gatts(esp_ble_hidd_dev_t *dev)
 {
     int rc = ESP_OK;
 
-    if (s_gap_listener_registered) {
-        ble_gap_event_listener_unregister(&nimble_gap_event_listener);
-        s_gap_listener_registered = false;
-    }
-
-    if (dev && dev->connected) {
-        ble_gap_terminate(dev->conn_id, BLE_ERR_REM_USER_CONN_TERM);
-    }
-
-    if (ble_hs_is_enabled()) {
-        /* The NimBLE host is running: its GATT table is shared with the rest of
-         * the application and static services cannot be removed at run time.
-         * Keep the services registered. nimble_port_deinit() frees the GATT
-         * table and the BAS state; the next esp_hidd_dev_init() frees or reuses
-         * the HID, DIS and SPS data. */
-#if !MYNEWT_VAL(BLE_STATIC_TO_DYNAMIC) || MYNEWT_VAL(BLE_SVC_BAS_EST_SERVICE_DATE_ENABLE)
-        /* With static BAS data this only clears its registration flags, and
-         * reads keep working. With a dynamic context that holds the Estimated
-         * Service Date timer, the timer must be released while the NimBLE port
-         * is still up, so BAS is deinitialized now and its reads fail. */
-        ble_svc_bas_deinit();
-#endif
-        return rc;
-    }
-
-    /* The host is already stopped: release the GATT database and services */
+    /* stop gatt database */
     ble_gatts_stop();
-
-    ble_svc_hid_deinit();
-    ble_svc_dis_deinit();
-    ble_svc_bas_deinit();
-    ble_svc_sps_deinit();
-    ble_svc_gatt_deinit();
-    ble_svc_gap_deinit();
-
     return rc;
 }
 
@@ -331,10 +232,9 @@ static int ble_hid_init_config(esp_ble_hidd_dev_t *dev, const esp_hid_device_con
             }
             dev->appearance = rmap->appearance;
             dev->devices[d].reports_len = rmap->reports_len;
-            dev->devices[d].reports = (hidd_le_report_item_t *)calloc(rmap->reports_len, sizeof(hidd_le_report_item_t));
+            dev->devices[d].reports = (hidd_le_report_item_t *)malloc(rmap->reports_len * sizeof(hidd_le_report_item_t));
             if (dev->devices[d].reports == NULL) {
-                ESP_LOGE(TAG, "reports calloc(%d) failed", rmap->reports_len * sizeof(hidd_le_report_item_t));
-                free(rmap->reports);
+                ESP_LOGE(TAG, "reports malloc(%d) failed", rmap->reports_len * sizeof(hidd_le_report_item_t));
                 free(rmap);
                 return ESP_FAIL;
             }
@@ -355,17 +255,6 @@ static int ble_hid_init_config(esp_ble_hidd_dev_t *dev, const esp_hid_device_con
 
 static int ble_hid_free_config(esp_ble_hidd_dev_t *dev)
 {
-    if (ble_svc_dis_pnp_id() == (const char *)dev->pnp) {
-        ble_svc_dis_pnp_id_set(NULL);
-    }
-    if (dev->config.manufacturer_name != NULL &&
-            ble_svc_dis_manufacturer_name() == dev->config.manufacturer_name) {
-        ble_svc_dis_manufacturer_name_set(NULL);
-    }
-    if (dev->config.serial_number != NULL &&
-            ble_svc_dis_serial_number() == dev->config.serial_number) {
-        ble_svc_dis_serial_number_set(NULL);
-    }
     for (uint8_t d = 0; d < dev->devices_len; d++) {
         free((void *)dev->devices[d].reports);
         free((void *)dev->devices[d].reports_map.data);
@@ -381,76 +270,23 @@ static int ble_hid_free_config(esp_ble_hidd_dev_t *dev)
     return ESP_OK;
 }
 
-static void nimble_hidd_stop_seen(void *arg, esp_event_base_t base, int32_t id, void *data)
-{
-    xSemaphoreGive((SemaphoreHandle_t)arg);
-}
-
 static int nimble_hidd_dev_deinit(void *devp)
 {
     esp_ble_hidd_dev_t *dev = (esp_ble_hidd_dev_t *)devp;
-    lock_hidd();
     if (!s_dev) {
         ESP_LOGE(TAG, "HID device profile already uninitialized");
-        unlock_hidd();
         return ESP_OK;
     }
 
     if (s_dev != dev) {
         ESP_LOGE(TAG, "Wrong HID device provided");
-        unlock_hidd();
         return ESP_FAIL;
     }
-    nimble_hid_stop_gatts(dev);
     s_dev = NULL;
-    service_index = -1;
 
-    if (ble_hs_cfg.reset_cb == nimble_host_reset) {
-        ble_hs_cfg.reset_cb = s_prev_reset_cb;
-    }
-    if (ble_hs_cfg.sync_cb == nimble_host_synced) {
-        ble_hs_cfg.sync_cb = s_prev_sync_cb;
-    }
-    ble_hs_cfg.gatts_register_cb = NULL;
-    ble_svc_hid_register_report_write_cb(NULL);
-    ble_svc_hid_register_char_write_cb(NULL);
-    unlock_hidd();
-
-    /* s_dev is NULL now, so no new post can start: wait for the ones in progress
-     * before the event loop is deleted. */
-    for (int waited = 0; ; waited++) {
-        lock_hidd();
-        int busy = s_posts_in_flight;
-        unlock_hidd();
-        if (busy == 0) {
-            break;
-        }
-        if (waited == 100) {
-            ESP_LOGW(TAG, "deinit waiting for %d event post(s) to finish", busy);
-        }
-        vTaskDelay(1);
-    }
-
-    /* Wait until STOP_EVENT is handled and the loop task is idle: on dual-core
-     * chips, deleting the loop while its task ends a dispatch can crash. This
-     * per-ID handler, registered last, runs after the application's handlers. */
-    SemaphoreHandle_t stop_done = xSemaphoreCreateBinary();
-    if (stop_done != NULL &&
-            esp_event_handler_register_with(dev->event_loop_handle, ESP_HIDD_EVENTS,
-                                            ESP_HIDD_STOP_EVENT, nimble_hidd_stop_seen,
-                                            stop_done) == ESP_OK) {
-        if (esp_event_post_to(dev->event_loop_handle, ESP_HIDD_EVENTS, ESP_HIDD_STOP_EVENT,
-                              NULL, 0, portMAX_DELAY) == ESP_OK) {
-            xSemaphoreTake(stop_done, pdMS_TO_TICKS(1000));
-        }
-        vTaskDelay(1);
-    } else {
-        esp_event_post_to(dev->event_loop_handle, ESP_HIDD_EVENTS, ESP_HIDD_STOP_EVENT, NULL, 0, portMAX_DELAY);
-    }
+    nimble_hid_stop_gatts(dev);
+    esp_event_post_to(dev->event_loop_handle, ESP_HIDD_EVENTS, ESP_HIDD_STOP_EVENT, NULL, 0, portMAX_DELAY);
     ble_hid_free_config(dev);
-    if (stop_done != NULL) {
-        vSemaphoreDelete(stop_done);
-    }
     free(dev);
     return ESP_OK;
 }
@@ -465,19 +301,20 @@ static int nimble_hidd_dev_battery_set(void *devp, uint8_t level)
 {
     int rc;
     esp_ble_hidd_dev_t *dev = (esp_ble_hidd_dev_t *)devp;
-    lock_hidd();
     if (!dev || s_dev != dev) {
-        unlock_hidd();
         return ESP_FAIL;
     }
 
+    if (!dev->connected) {
+        /* Return success if not yet connected */
+        return ESP_OK;
+    }
+
     rc = ble_svc_bas_battery_level_set(level);
-    if (rc != 0 && dev->connected) {
-        ESP_LOGE(TAG, "ble_svc_bas_battery_level_set failed: %d", rc);
-        unlock_hidd();
+    if (rc) {
+        ESP_LOGE(TAG, "esp_ble_gatts_send_notify failed: %d", rc);
         return ESP_FAIL;
     }
-    unlock_hidd();
 
     return ESP_OK;
 }
@@ -486,9 +323,6 @@ static int nimble_hidd_dev_battery_set(void *devp, uint8_t level)
 static hidd_le_report_item_t* find_report(uint8_t id, uint8_t type, uint8_t *mode)
 {
     hidd_le_report_item_t *rpt;
-    if (!s_dev) {
-        return NULL;
-    }
     for (uint8_t d = 0; d < s_dev->devices_len; d++) {
         for (uint8_t i = 0; i < s_dev->devices[d].reports_len; i++) {
             rpt = &s_dev->devices[d].reports[i];
@@ -499,141 +333,18 @@ static hidd_le_report_item_t* find_report(uint8_t id, uint8_t type, uint8_t *mod
     }
     return NULL;
 }
-
-static hidd_le_report_item_t* find_report_by_usage_and_type(uint8_t dev_index, uint8_t usage, uint8_t type, uint8_t *mode)
+static hidd_le_report_item_t* find_report_by_usage_and_type(uint8_t usage, uint8_t type, uint8_t *mode)
 {
     hidd_le_report_item_t *rpt;
-    if (!s_dev || dev_index >= s_dev->devices_len) {
-        return NULL;
-    }
-    for (uint8_t i = 0; i < s_dev->devices[dev_index].reports_len; i++) {
-        rpt = &s_dev->devices[dev_index].reports[i];
-        if (rpt->usage == usage && rpt->report_type == type && (!mode || (mode && *mode == rpt->protocol_mode))) {
-            return rpt;
-        }
-    }
-    return NULL;
-}
-
-static void nimble_report_write_cb(uint16_t attr_handle, uint8_t report_type, uint8_t report_id,
-                                   const uint8_t *data, uint16_t len)
-{
-    lock_hidd();
-    if (s_dev == NULL || s_dev->event_loop_handle == NULL || data == NULL) {
-        unlock_hidd();
-        return;
-    }
-
-    hidd_le_report_item_t *match = NULL;
-    uint8_t map_index = 0;
-    for (uint8_t d = 0; d < s_dev->devices_len && match == NULL; d++) {
-        for (uint8_t r = 0; r < s_dev->devices[d].reports_len; r++) {
-            hidd_le_report_item_t *item = &s_dev->devices[d].reports[r];
-            if (item->handle == attr_handle) {
-                match = item;
-                map_index = d;
-                break;
+    for (uint8_t d = 0; d < s_dev->devices_len; d++) {
+        for (uint8_t i = 0; i < s_dev->devices[d].reports_len; i++) {
+            rpt = &s_dev->devices[d].reports[i];
+            if (rpt->usage == usage && rpt->report_type == type && (!mode || (mode && *mode == rpt->protocol_mode))) {
+                return rpt;
             }
         }
     }
-
-    if (match == NULL) {
-        unlock_hidd();
-        return;
-    }
-
-    if (report_type != ESP_HID_REPORT_TYPE_OUTPUT &&
-            report_type != ESP_HID_REPORT_TYPE_FEATURE) {
-        ESP_LOGD(TAG, "Ignoring host write for unsupported report type=%u, id=%u, handle=%u",
-                 report_type, report_id, attr_handle);
-        unlock_hidd();
-        return;
-    }
-
-    size_t event_data_size = sizeof(esp_hidd_event_data_t);
-    if (len > 0) {
-        event_data_size += len;
-    }
-    esp_hidd_event_data_t *p_cb_param = (esp_hidd_event_data_t *)calloc(1, event_data_size);
-    if (p_cb_param == NULL) {
-        ESP_LOGE(TAG, "%s malloc event data failed!", __func__);
-        unlock_hidd();
-        return;
-    }
-
-    if (len > 0) {
-        memcpy(((uint8_t *)p_cb_param) + sizeof(esp_hidd_event_data_t), data, len);
-    }
-
-    if (report_type == ESP_HID_REPORT_TYPE_OUTPUT) {
-        p_cb_param->output.dev = s_dev->dev;
-        p_cb_param->output.usage = match->usage;
-        p_cb_param->output.report_id = report_id;
-        p_cb_param->output.length = len;
-        p_cb_param->output.data = (len > 0) ? (uint8_t *)data : NULL; /* fixed by esp_hidd_process_event_data_handler */
-        p_cb_param->output.map_index = map_index;
-        post_event_and_unlock(s_dev->event_loop_handle, ESP_HIDD_OUTPUT_EVENT,
-                              p_cb_param, event_data_size);
-    } else {
-        p_cb_param->feature.dev = s_dev->dev;
-        p_cb_param->feature.usage = match->usage;
-        p_cb_param->feature.report_id = report_id;
-        p_cb_param->feature.length = len;
-        p_cb_param->feature.data = (len > 0) ? (uint8_t *)data : NULL; /* fixed by esp_hidd_process_event_data_handler */
-        p_cb_param->feature.map_index = map_index;
-        post_event_and_unlock(s_dev->event_loop_handle, ESP_HIDD_FEATURE_EVENT,
-                              p_cb_param, event_data_size);
-    }
-    free(p_cb_param);
-}
-
-static void nimble_char_write_cb(uint16_t attr_handle, uint16_t char_uuid16, uint8_t value)
-{
-    lock_hidd();
-    if (s_dev == NULL || s_dev->event_loop_handle == NULL) {
-        unlock_hidd();
-        return;
-    }
-
-    uint8_t map_index = 0;
-    bool found = false;
-
-    for (uint8_t d = 0; d < s_dev->devices_len; d++) {
-        if (char_uuid16 == BLE_SVC_HID_CHR_UUID16_PROTOCOL_MODE &&
-                s_dev->devices[d].hid_protocol_handle == attr_handle) {
-            found = true;
-            map_index = d;
-            break;
-        }
-        if (char_uuid16 == BLE_SVC_HID_CHR_UUID16_HID_CTRL_PT &&
-                s_dev->devices[d].hid_control_handle == attr_handle) {
-            found = true;
-            map_index = d;
-            break;
-        }
-    }
-
-    if (!found) {
-        unlock_hidd();
-        return;
-    }
-
-    esp_hidd_event_data_t cb_param = {0};
-    if (char_uuid16 == BLE_SVC_HID_CHR_UUID16_PROTOCOL_MODE) {
-        s_dev->protocol = value;
-        cb_param.protocol_mode.dev = s_dev->dev;
-        cb_param.protocol_mode.protocol_mode = value;
-        cb_param.protocol_mode.map_index = map_index;
-        post_event_and_unlock(s_dev->event_loop_handle, ESP_HIDD_PROTOCOL_MODE_EVENT,
-                              &cb_param, sizeof(esp_hidd_event_data_t));
-    } else {
-        s_dev->control = value;
-        cb_param.control.dev = s_dev->dev;
-        cb_param.control.control = value;
-        cb_param.control.map_index = map_index;
-        post_event_and_unlock(s_dev->event_loop_handle, ESP_HIDD_CONTROL_EVENT,
-                              &cb_param, sizeof(esp_hidd_event_data_t));
-    }
+    return NULL;
 }
 
 static int nimble_hidd_dev_input_set(void *devp, size_t index, size_t id, uint8_t *data, size_t length)
@@ -643,11 +354,6 @@ static int nimble_hidd_dev_input_set(void *devp, size_t index, size_t id, uint8_
     int rc;
     struct os_mbuf *om;
     if (!dev || s_dev != dev) {
-        return ESP_FAIL;
-    }
-
-    if (index >= s_dev->devices_len) {
-        ESP_LOGE(TAG, "%s invalid device index %zu (devices_len=%u)", __func__, index, s_dev->devices_len);
         return ESP_FAIL;
     }
 
@@ -664,37 +370,17 @@ static int nimble_hidd_dev_input_set(void *devp, size_t index, size_t id, uint8_
         return ESP_FAIL;
     }
     rc = ble_hs_mbuf_to_flat(om, &dev->protocol, sizeof(dev->protocol), NULL);
-    /* free the mbuf */
-    os_mbuf_free_chain(om);
-    om = NULL;
     if (rc != 0) {
         return ESP_FAIL;
     }
+    /* free the mbuf */
+    os_mbuf_free_chain(om);
+    om = NULL;
 
     p_rpt = find_report(id, ESP_HID_REPORT_TYPE_INPUT, &dev->protocol);
-    if (p_rpt == NULL) {
-        ESP_LOGE(TAG, "%s input report %zu not found in protocol mode %u", __func__, id, dev->protocol);
-        return ESP_FAIL;
-    }
-    /* Core v7.0 Vol 3 Part G 3.3.3.3: notify only after the peer enabled it */
-    if (!p_rpt->ccc.notify_enable) {
-        ESP_LOGD(TAG, "%s input report %zu: notifications not enabled by peer", __func__, id);
-        return ESP_ERR_INVALID_STATE;
-    }
-
-    /* A notification carries at most ATT_MTU - 3 bytes of value */
-    uint16_t mtu = ble_att_mtu(s_dev->conn_id);
-    if (mtu < 3 || length > (size_t)(mtu - 3)) {
-        ESP_LOGE(TAG, "%s input report %zu too long: %zu bytes, ATT MTU %u allows %d",
-                 __func__, id, length, mtu, mtu < 3 ? 0 : mtu - 3);
-        return ESP_ERR_INVALID_SIZE;
-    }
-
+    assert(p_rpt != NULL);
     om = ble_hs_mbuf_from_flat((void*)data, length);
-    if (om == NULL) {
-        ESP_LOGE(TAG, "%s mbuf alloc failed", __func__);
-        return ESP_FAIL;
-    }
+    assert(om != NULL);
 
     /* NOTE : om is freed by stack */
     rc = ble_gatts_notify_custom(s_dev->conn_id, p_rpt->handle, om);
@@ -717,11 +403,6 @@ static int nimble_hidd_dev_feature_set(void *devp, size_t index, size_t id, uint
         return ESP_FAIL;
     }
 
-    if (index >= s_dev->devices_len) {
-        ESP_LOGE(TAG, "%s invalid device index %zu (devices_len=%u)", __func__, index, s_dev->devices_len);
-        return ESP_FAIL;
-    }
-
     if (!dev->connected) {
         ESP_LOGE(TAG, "%s Device Not Connected", __func__);
         return ESP_FAIL;
@@ -735,23 +416,17 @@ static int nimble_hidd_dev_feature_set(void *devp, size_t index, size_t id, uint
         return ESP_FAIL;
     }
     rc = ble_hs_mbuf_to_flat(om, &dev->protocol, sizeof(dev->protocol), NULL);
-    /* free the mbuf */
-    os_mbuf_free_chain(om);
-    om = NULL;
     if (rc != 0) {
         return ESP_FAIL;
     }
+    /* free the mbuf */
+    os_mbuf_free_chain(om);
+    om = NULL;
 
     p_rpt = find_report(id, ESP_HID_REPORT_TYPE_FEATURE, &dev->protocol);
-    if (p_rpt == NULL) {
-        ESP_LOGE(TAG, "%s feature report %zu not found in protocol mode %u", __func__, id, dev->protocol);
-        return ESP_FAIL;
-    }
+    assert(p_rpt != NULL);
     om = ble_hs_mbuf_from_flat((void*)data, length);
-    if (om == NULL) {
-        ESP_LOGE(TAG, "%s mbuf alloc failed", __func__);
-        return ESP_FAIL;
-    }
+    assert(om != NULL);
     /* NOTE : om is freed by stack*/
     rc = ble_att_svr_write_local(p_rpt->handle, om);
     if (rc != 0) {
@@ -788,161 +463,69 @@ static void ble_hidd_dev_free(void)
     }
 }
 
-/* Forget every report's subscription state; called with s_hidd_mutex held */
-static void nimble_hid_clear_subscriptions(esp_ble_hidd_dev_t *dev)
-{
-    for (uint8_t d = 0; d < dev->devices_len; d++) {
-        for (uint8_t r = 0; r < dev->devices[d].reports_len; r++) {
-            dev->devices[d].reports[r].ccc.value = 0;
-        }
-    }
-}
-
-/* Record the peer's CCCD value for the report whose value handle is attr_handle */
-static bool nimble_hid_update_subscription(esp_ble_hidd_dev_t *dev, uint16_t attr_handle,
-                                           uint8_t notify, uint8_t indicate)
-{
-    for (uint8_t d = 0; d < dev->devices_len; d++) {
-        for (uint8_t r = 0; r < dev->devices[d].reports_len; r++) {
-            hidd_le_report_item_t *rpt = &dev->devices[d].reports[r];
-            if (rpt->handle == attr_handle) {
-                rpt->ccc.notify_enable = notify;
-                rpt->ccc.indicate_enable = indicate;
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
-static bool nimble_hid_has_subscription(const esp_ble_hidd_dev_t *dev)
-{
-    for (uint8_t d = 0; d < dev->devices_len; d++) {
-        for (uint8_t r = 0; r < dev->devices[d].reports_len; r++) {
-            if (dev->devices[d].reports[r].ccc.value != 0) {
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
 static int nimble_hid_gap_event(struct ble_gap_event *event, void *arg)
 {
     struct ble_gap_conn_desc desc;
+    struct os_mbuf *om;
     uint8_t data;
     int rc;
-    esp_ble_hidd_dev_t *dev;
 
-    lock_hidd();
-    dev = s_dev;
-    if (dev == NULL) {
-        unlock_hidd();
-        return 0;
-    }
-
-    /* HOGP encryption is not enforced at the GATT level in this component.
-     * Applications must configure encryption themselves, either by setting
-     * BLE_GATT_CHR_F_READ_ENC/WRITE_ENC in ble_svc_hid.c or by configuring
-     * ble_hs_cfg.sm_* security parameters. */
     switch (event->type) {
     case BLE_GAP_EVENT_CONNECT:
         /* A new connection was established or a connection attempt failed. */
         ESP_LOGD(TAG, "connection %s; status=%d",
                  event->connect.status == 0 ? "established" : "failed",
                  event->connect.status);
-        if (event->connect.status != 0) {
-            /* A link that subscribed before CONNECT and then failed. Only this
-             * failure (BLE_HS_EAGAIN) carries a real connection handle; other
-             * failed connects may carry an unused handle of 0. */
-            if (event->connect.status == BLE_HS_EAGAIN && !dev->connected &&
-                    event->connect.conn_handle == dev->sub_conn_id) {
-                nimble_hid_clear_subscriptions(dev);
-                dev->sub_conn_id = BLE_HS_CONN_HANDLE_NONE;
-            }
-            unlock_hidd();
-            return 0;
-        }
         rc = ble_gap_conn_find(event->connect.conn_handle, &desc);
         assert(rc == 0);
 
         /* save connection handle */
-        dev->connected = true;
-        dev->conn_id = event->connect.conn_handle;
-        if (dev->sub_conn_id != dev->conn_id) {
-            nimble_hid_clear_subscriptions(dev);
-            dev->sub_conn_id = dev->conn_id;
-        }
+        s_dev->connected = true;
+        s_dev->conn_id = event->connect.conn_handle;
         esp_hidd_event_data_t cb_param = {
-            .connect.dev = dev->dev,
+            .connect.dev = s_dev->dev,
             .connect.status = event->connect.status
         };
 
         /* reset the protocol mode value */
         data = ESP_HID_PROTOCOL_MODE_REPORT;
-        for (int i = 0; i < dev->devices_len; i++) {
-            struct os_mbuf *om = ble_hs_mbuf_from_flat(&data, 1);
-            if (om == NULL) {
-                ESP_LOGD(TAG, "No memory to allocate mbuf");
-                break;
-            }
-            rc = ble_att_svr_write_local(dev->devices[i].hid_protocol_handle, om);
+        om = ble_hs_mbuf_from_flat(&data, 1);
+        if (om == NULL) {
+            ESP_LOGD(TAG, "No memory to allocate mbuf");
+        }
+        /* NOTE : om is freed by stack */
+        for (int i = 0; i < s_dev->devices_len; i++) {
+            rc = ble_att_svr_write_local(s_dev->devices[i].hid_protocol_handle, om);
             if (rc != 0) {
                 ESP_LOGE(TAG, "Write on Protocol Mode Failed: %d", rc);
             }
         }
-        post_event_and_unlock(dev->event_loop_handle, ESP_HIDD_CONNECT_EVENT,
-                              &cb_param, sizeof(esp_hidd_event_data_t));
+
+        esp_event_post_to(s_dev->event_loop_handle, ESP_HIDD_EVENTS, ESP_HIDD_CONNECT_EVENT,
+                          &cb_param, sizeof(esp_hidd_event_data_t), portMAX_DELAY);
         return 0;
+        break;
     case BLE_GAP_EVENT_DISCONNECT:
         ESP_LOGD(TAG, "disconnect; reason=%d", event->disconnect.reason);
 
-        if (event->disconnect.conn.conn_handle == dev->sub_conn_id) {
-            nimble_hid_clear_subscriptions(dev);
-            dev->sub_conn_id = BLE_HS_CONN_HANDLE_NONE;
-        }
-        if (dev->connected && event->disconnect.conn.conn_handle == dev->conn_id) {
-            dev->connected = false;
+        if (s_dev->connected) {
+            s_dev->connected = false;
             esp_hidd_event_data_t cb_param = {0};
-            cb_param.disconnect.dev = dev->dev;
+            cb_param.disconnect.dev = s_dev->dev;
             cb_param.disconnect.reason = event->disconnect.reason;
-            post_event_and_unlock(dev->event_loop_handle, ESP_HIDD_DISCONNECT_EVENT,
-                                  &cb_param, sizeof(esp_hidd_event_data_t));
-        } else {
-            unlock_hidd();
+            esp_event_post_to(s_dev->event_loop_handle, ESP_HIDD_EVENTS, ESP_HIDD_DISCONNECT_EVENT,
+                              &cb_param, sizeof(esp_hidd_event_data_t), portMAX_DELAY);
         }
         return 0;
-    case BLE_GAP_EVENT_SUBSCRIBE:
-        /* With DEFER_CONN_EVENTS_UNTIL_CONNECT=n a CCCD write can come before
-         * CONNECT. While no host is connected, the first link to subscribe owns
-         * the state until its link ends (TERM) or it unsubscribes; CONNECT
-         * keeps it only for the same link. */
-        if (event->subscribe.reason == BLE_GAP_SUBSCRIBE_REASON_TERM) {
-            if (event->subscribe.conn_handle == dev->sub_conn_id) {
-                nimble_hid_clear_subscriptions(dev);
-                dev->sub_conn_id = BLE_HS_CONN_HANDLE_NONE;
-            }
-        } else if (event->subscribe.conn_handle == dev->sub_conn_id) {
-            nimble_hid_update_subscription(dev, event->subscribe.attr_handle,
-                                           event->subscribe.cur_notify,
-                                           event->subscribe.cur_indicate);
-            if (!dev->connected && !nimble_hid_has_subscription(dev)) {
-                dev->sub_conn_id = BLE_HS_CONN_HANDLE_NONE;
-            }
-        } else if (!dev->connected && dev->sub_conn_id == BLE_HS_CONN_HANDLE_NONE &&
-                   (event->subscribe.cur_notify || event->subscribe.cur_indicate)) {
-            if (nimble_hid_update_subscription(dev, event->subscribe.attr_handle,
-                                               event->subscribe.cur_notify,
-                                               event->subscribe.cur_indicate)) {
-                dev->sub_conn_id = event->subscribe.conn_handle;
-            }
-        }
-        break;
     }
-    unlock_hidd();
     return 0;
 }
 
+/** service index is used to identify the hid service instance
+    of the registered characteristic.
+    Assuming the first instance of the hid service is registered first.
+    Increment service index as the hid services get registered */
+static int service_index = -1;
 static void nimble_gatt_svr_register_cb(struct ble_gatt_register_ctxt *ctxt, void *arg)
 {
     char buf[BLE_UUID_STR_LEN];
@@ -961,13 +544,8 @@ static void nimble_gatt_svr_register_cb(struct ble_gatt_register_ctxt *ctxt, voi
                  ctxt->svc.handle);
         uuid16 = ble_uuid_u16(ctxt->svc.svc_def->uuid);
         if (uuid16 == BLE_SVC_HID_UUID16) {
-            if (service_index + 1 >= (int)s_dev->devices_len) {
-                ESP_LOGE(TAG, "Too many HID services registered (%d >= devices_len %d); ignoring",
-                         service_index + 1, s_dev->devices_len);
-            } else {
-                ++service_index;
-                s_dev->devices[service_index].hid_svc = ctxt->svc.handle;
-            }
+            ++service_index;
+            s_dev->devices[service_index].hid_svc = ctxt->svc.handle;
         }
 
         break;
@@ -978,10 +556,6 @@ static void nimble_gatt_svr_register_cb(struct ble_gatt_register_ctxt *ctxt, voi
                  ble_uuid_to_str(ctxt->chr.chr_def->uuid, buf),
                  ctxt->chr.def_handle,
                  ctxt->chr.val_handle);
-
-        if (service_index < 0 || (uint8_t)service_index >= s_dev->devices_len) {
-            break;
-        }
         uuid16 = ble_uuid_u16(ctxt->chr.chr_def->uuid);
         if (uuid16 == BLE_SVC_HID_CHR_UUID16_HID_CTRL_PT) {
             /* assuming this characteristic is from the last registered hid service */
@@ -993,7 +567,7 @@ static void nimble_gatt_svr_register_cb(struct ble_gatt_register_ctxt *ctxt, voi
         }
         if (uuid16 == BLE_SVC_HID_CHR_UUID16_BOOT_KBD_INP) {
             protocol_mode = ESP_HID_PROTOCOL_MODE_BOOT;
-            rpt = find_report_by_usage_and_type(service_index, ESP_HID_USAGE_KEYBOARD, ESP_HID_REPORT_TYPE_INPUT, &protocol_mode);
+            rpt = find_report_by_usage_and_type(ESP_HID_USAGE_KEYBOARD, ESP_HID_REPORT_TYPE_INPUT, &protocol_mode);
             if (rpt == NULL) {
                 ESP_LOGE(TAG, "Unknown boot kbd input report registration");
                 return;
@@ -1002,7 +576,7 @@ static void nimble_gatt_svr_register_cb(struct ble_gatt_register_ctxt *ctxt, voi
         }
         if (uuid16 == BLE_SVC_HID_CHR_UUID16_BOOT_KBD_OUT) {
             protocol_mode = ESP_HID_PROTOCOL_MODE_BOOT;
-            rpt = find_report_by_usage_and_type(service_index, ESP_HID_USAGE_KEYBOARD, ESP_HID_REPORT_TYPE_OUTPUT, &protocol_mode);
+            rpt = find_report_by_usage_and_type(ESP_HID_USAGE_KEYBOARD, ESP_HID_REPORT_TYPE_OUTPUT, &protocol_mode);
             if (rpt == NULL) {
                 ESP_LOGE(TAG, "Unknown boot kbd output report registration");
                 return;
@@ -1011,7 +585,7 @@ static void nimble_gatt_svr_register_cb(struct ble_gatt_register_ctxt *ctxt, voi
         }
         if (uuid16 == BLE_SVC_HID_CHR_UUID16_BOOT_MOUSE_INP) {
             protocol_mode = ESP_HID_PROTOCOL_MODE_BOOT;
-            rpt = find_report_by_usage_and_type(service_index, ESP_HID_USAGE_MOUSE, ESP_HID_REPORT_TYPE_INPUT, &protocol_mode);
+            rpt = find_report_by_usage_and_type(ESP_HID_USAGE_MOUSE, ESP_HID_REPORT_TYPE_INPUT, &protocol_mode);
             if (rpt == NULL) {
                 ESP_LOGE(TAG, "Unknown boot mouse input report registration");
                 return;
@@ -1032,11 +606,6 @@ static void nimble_gatt_svr_register_cb(struct ble_gatt_register_ctxt *ctxt, voi
             ble_hs_mbuf_to_flat(om, &report_info, sizeof report_info, NULL);
             report_type = (uint8_t)((report_info & 0xFF00) >> 8);
             report_id = report_info & 0x00FF;
-            if (ctxt->dsc.dsc_def->arg == NULL) {
-                ESP_LOGE(TAG, "Report Reference descriptor has NULL arg; skipping handle assignment");
-                os_mbuf_free_chain(om);
-                break;
-            }
             report_handle = (*(uint16_t*)(ctxt->dsc.dsc_def->arg));
             protocol_mode = ESP_HID_PROTOCOL_MODE_REPORT;
             rpt = find_report(report_id, report_type, &protocol_mode);
@@ -1056,32 +625,15 @@ static void nimble_gatt_svr_register_cb(struct ble_gatt_register_ctxt *ctxt, voi
 
 static void nimble_host_synced(void)
 {
-    void (*prev_sync_cb)(void);
-
-    lock_hidd();
-    prev_sync_cb = s_prev_sync_cb;
-    unlock_hidd();
-    /* Run the application's callback without the mutex: it may call esp_hidd_* */
-    if (prev_sync_cb && prev_sync_cb != nimble_host_synced) {
-        prev_sync_cb();
-    }
-
-    lock_hidd();
-    if (s_dev && s_dev->event_loop_handle != NULL) {
-        post_event_and_unlock(s_dev->event_loop_handle, ESP_HIDD_START_EVENT, NULL, 0);
-    } else {
-        unlock_hidd();
-    }
+    esp_event_post_to(s_dev->event_loop_handle, ESP_HIDD_EVENTS, ESP_HIDD_START_EVENT, NULL, 0, portMAX_DELAY);
 }
 
 void nimble_host_reset(int reason)
 {
-    if (s_prev_reset_cb && s_prev_reset_cb != nimble_host_reset) {
-        s_prev_reset_cb(reason);
-    }
     MODLOG_DFLT(ERROR, "Resetting state; reason=%d\n", reason);
 }
 
+static struct ble_gap_event_listener nimble_gap_event_listener;
 esp_err_t esp_ble_hidd_dev_init(esp_hidd_dev_t *dev_p, const esp_hid_device_config_t *config, esp_event_handler_t callback)
 {
     int rc;
@@ -1091,30 +643,14 @@ esp_err_t esp_ble_hidd_dev_init(esp_hidd_dev_t *dev_p, const esp_hid_device_conf
         return ESP_FAIL;
     }
 
-    if (ble_hs_is_enabled()) {
-        /* Static GATT services can only be registered before the host starts */
-        ESP_LOGE(TAG, "Initialize the HID device before the NimBLE host is started");
-        return ESP_ERR_INVALID_STATE;
-    }
-
     s_dev = (esp_ble_hidd_dev_t *)calloc(1, sizeof(esp_ble_hidd_dev_t));
     if (s_dev == NULL) {
         ESP_LOGE(TAG, "HID device could not be allocated");
         return ESP_FAIL;
     }
-    if (s_hidd_mutex == NULL) {
-        s_hidd_mutex = xSemaphoreCreateMutex();
-        if (s_hidd_mutex == NULL) {
-            free(s_dev);
-            s_dev = NULL;
-            ESP_LOGE(TAG, "HID device mutex allocation failed");
-            return ESP_ERR_NO_MEM;
-        }
-    }
 
     // Reset the hid device target environment
     s_dev->control = ESP_HID_CONTROL_EXIT_SUSPEND;
-    s_dev->sub_conn_id = BLE_HS_CONN_HANDLE_NONE;
     s_dev->protocol = ESP_HID_PROTOCOL_MODE_REPORT;
     s_dev->event_loop_handle = NULL;
     s_dev->dev = dev_p;
@@ -1162,37 +698,16 @@ esp_err_t esp_ble_hidd_dev_init(esp_hidd_dev_t *dev_p, const esp_hid_device_conf
         }
     }
 
-    s_prev_reset_cb = ble_hs_cfg.reset_cb;
-    s_prev_sync_cb = ble_hs_cfg.sync_cb;
     ble_hs_cfg.reset_cb = nimble_host_reset;
     ble_hs_cfg.sync_cb = nimble_host_synced;
     ble_hs_cfg.gatts_register_cb = nimble_gatt_svr_register_cb;
-    ble_svc_hid_register_report_write_cb(nimble_report_write_cb);
-    ble_svc_hid_register_char_write_cb(nimble_char_write_cb);
     rc = nimble_hid_start_gatts();
     if (rc != ESP_OK) {
-        if (ble_hs_cfg.reset_cb == nimble_host_reset) {
-            ble_hs_cfg.reset_cb = s_prev_reset_cb;
-        }
-        if (ble_hs_cfg.sync_cb == nimble_host_synced) {
-            ble_hs_cfg.sync_cb = s_prev_sync_cb;
-        }
-        ble_hs_cfg.gatts_register_cb = NULL;
-        ble_svc_hid_register_report_write_cb(NULL);
-        ble_svc_hid_register_char_write_cb(NULL);
-        ble_hidd_dev_free();
         return rc;
     }
     ble_gap_event_listener_register(&nimble_gap_event_listener,
                                     nimble_hid_gap_event, NULL);
-    s_gap_listener_registered = true;
 
     return rc;
-}
-#else /* !CONFIG_BT_NIMBLE_HID_SERVICE */
-esp_err_t esp_ble_hidd_dev_init(esp_hidd_dev_t *dev_p, const esp_hid_device_config_t *config, esp_event_handler_t callback)
-{
-    ESP_LOGE("NIMBLE_HIDD", "BLE HID device needs CONFIG_BT_NIMBLE_HID_SERVICE=y");
-    return ESP_ERR_NOT_SUPPORTED;
 }
 #endif // CONFIG_BT_NIMBLE_HID_SERVICE

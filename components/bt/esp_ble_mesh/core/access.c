@@ -2,7 +2,7 @@
 
 /*
  * SPDX-FileCopyrightText: 2017 Intel Corporation
- * SPDX-FileContributor: 2018-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileContributor: 2018-2025 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -141,11 +141,6 @@ static int32_t next_period(struct bt_mesh_model *mod)
         return 0;
     }
 
-    if (pub->period_start == 0) {
-        BT_ERR("PubFailed,TryPubInNxtPeriod");
-        return period;
-    }
-
     elapsed = k_uptime_get_32() - pub->period_start;
 
     BT_INFO("Elapsed %u Period %u", elapsed, period);
@@ -249,17 +244,6 @@ static int publish_retransmit(struct bt_mesh_model *mod)
         /* Tag with send-segmented */
         ctx.send_tag |= BLE_MESH_TAG_SEND_SEGMENTED;
     }
-#if CONFIG_BLE_MESH_LONG_PACKET
-    /* Publish buffers reserve BLE_MESH_MIC_LONG tailroom, and lengths > 11 are segmented. */
-    size_t mic_len = pub->send_szmic == BLE_MESH_SEG_SZMIC_SHORT ?
-                     BLE_MESH_MIC_SHORT : BLE_MESH_MIC_LONG;
-
-    if ((pub->msg->len <= MIN(BLE_MESH_EXT_TX_SDU_MAX, BLE_MESH_EXT_SDU_MAX_LEN) - mic_len) &&
-        (pub->msg->len > MIN(BLE_MESH_TX_SDU_MAX, BLE_MESH_SDU_MAX_LEN) - mic_len)) {
-        ctx.enh.long_pkt_cfg_used = true;
-        ctx.enh.long_pkt_cfg = BLE_MESH_LONG_PACKET_PREFER;
-    }
-#endif /* CONFIG_BLE_MESH_LONG_PACKET */
 
     BT_DBG("NetIdx 0x%04x AppIdx 0x%04x Dst 0x%04x",
            ctx.net_idx, ctx.app_idx, ctx.addr);
@@ -332,16 +316,13 @@ static void mod_publish(struct k_work *work)
      * In the event, users can update the context of the publish message
      * which will be published in the next period.
      */
-    if (pub->update) {
-        err = pub->update(pub->mod);
-        if (err) {
-            /* Cancel this publish attempt. */
-            BT_ERR("Update failed, skipping publish (err %d)", err);
+    if (pub->update && pub->update(pub->mod)) {
+        /* Cancel this publish attempt. */
+        BT_ERR("Update failed, skipping publish (err %d)", err);
 
-            pub->period_start = k_uptime_get_32();
-            publish_retransmit_end(err, pub);
-            return;
-        }
+        pub->period_start = k_uptime_get_32();
+        publish_retransmit_end(err, pub);
+        return;
     }
 
     err = bt_mesh_model_publish(pub->mod);
@@ -353,16 +334,6 @@ static void mod_publish(struct k_work *work)
 struct bt_mesh_elem *bt_mesh_model_elem(const struct bt_mesh_model *mod)
 {
     BT_DBG("ModelElem, ElemIdx %u", mod->elem_idx);
-
-    if (!comp_0) {
-        BT_ERR("comp_0 not initialized");
-        return NULL;
-    }
-
-    if (mod->elem_idx >= comp_0->elem_count) {
-        BT_ERR("Invalid element index %u", mod->elem_idx);
-        return NULL;
-    }
 
     return &comp_0->elem[mod->elem_idx];
 }
@@ -457,7 +428,7 @@ int bt_mesh_comp_register(const struct bt_mesh_comp *comp)
     BT_DBG("CompRegister, ElemCount %u", comp->elem_count);
 
     /* There must be at least one element */
-    if (!comp->elem_count || comp->elem_count > BLE_MESH_MODEL_MAX_ELEM_COUNT) {
+    if (!comp->elem_count) {
         return -EINVAL;
     }
 
@@ -532,20 +503,6 @@ int bt_mesh_comp_deregister(void)
 void bt_mesh_comp_provision(uint16_t addr)
 {
     int i;
-
-    if (!comp_0) {
-        BT_ERR("comp_0 not initialized");
-        return;
-    }
-
-    /* Validate unicast address range: addr must be valid (0x0001-0x7FFF) and
-     * addr + elem_count - 1 must not exceed 0x7FFF (unicast address upper bound).
-     */
-    if (!BLE_MESH_ADDR_IS_UNICAST(addr) ||
-        (uint32_t)addr + comp_0->elem_count - 1 > 0x7FFF) {
-        BT_ERR("Address range overflow: addr 0x%04x, elem_count %u", addr, comp_0->elem_count);
-        return;
-    }
 
     dev_primary_addr = addr;
 
@@ -628,11 +585,6 @@ struct bt_mesh_elem *bt_mesh_elem_find(uint16_t addr)
 
     BT_DBG("ElemFind, Addr 0x%04x", addr);
 
-    if (!comp_0) {
-        BT_ERR("comp_0 not initialized");
-        return NULL;
-    }
-
     if (BLE_MESH_ADDR_IS_UNICAST(addr)) {
         index = (addr - comp_0->elem[0].addr);
         if (index < comp_0->elem_count) {
@@ -657,11 +609,6 @@ bool bt_mesh_has_addr(uint16_t addr)
 {
     uint16_t index;
 
-    if (!comp_0) {
-        BT_ERR("comp_0 not initialized");
-        return false;
-    }
-
     if (BLE_MESH_ADDR_IS_UNICAST(addr)) {
         return bt_mesh_elem_find(addr) != NULL;
     }
@@ -679,11 +626,6 @@ bool bt_mesh_has_addr(uint16_t addr)
 
 uint8_t bt_mesh_elem_count(void)
 {
-    if (!comp_0) {
-        BT_ERR("comp_0 not initialized");
-        return 0;
-    }
-
     BT_DBG("ElemCount %u", comp_0->elem_count);
 
     return comp_0->elem_count;
@@ -855,11 +797,6 @@ void bt_mesh_model_recv(struct bt_mesh_net_rx *rx, struct net_buf_simple *buf)
             rx->ctx.app_idx, rx->ctx.addr, rx->ctx.recv_dst);
     BT_INFO("Len %u: %s", buf->len, bt_hex(buf->data, buf->len));
 
-    if (!comp_0) {
-        BT_ERR("comp_0 not initialized");
-        return;
-    }
-
     if (get_opcode(buf, &opcode, true) < 0) {
         BT_WARN("Unable to decode OpCode");
         return;
@@ -974,7 +911,7 @@ static bool ready_to_send(uint16_t dst)
 
     if (IS_ENABLED(CONFIG_BLE_MESH_PROVISIONER) && bt_mesh_is_provisioner_en()) {
         if (bt_mesh_provisioner_check_msg_dst(dst) == false &&
-            bt_mesh_elem_find(dst) == NULL) {
+            bt_mesh_elem_find(dst) == false) {
             BT_ERR("Failed to find Dst 0x%04x", dst);
             return false;
         }
@@ -1153,47 +1090,20 @@ static int model_send(const struct bt_mesh_model *model,
         return -EINVAL;
     }
 
-    bool segmented = bt_mesh_tag_send_segmented(tx->ctx->send_tag);
-
 #if CONFIG_BLE_MESH_LONG_PACKET
-    if (tx->ctx->enh.long_pkt_cfg_used) {
-        if (tx->ctx->enh.long_pkt_cfg == BLE_MESH_LONG_PACKET_FORCE) {
-            segmented = segmented || msg->len > BLE_MESH_EXT_SDU_UNSEG_MAX;
-        } else if (tx->ctx->enh.long_pkt_cfg == BLE_MESH_LONG_PACKET_PREFER) {
-            segmented = segmented || msg->len > BLE_MESH_SDU_UNSEG_MAX;
-        }
-    } else
-#endif
-    if (msg->len > BLE_MESH_SDU_UNSEG_MAX) {
-        segmented = true;
+    if (msg->len > MIN(BLE_MESH_EXT_TX_SDU_MAX, BLE_MESH_EXT_SDU_MAX_LEN) - BLE_MESH_MIC_SHORT) {
+        BT_ERR("Too big ext message (len %d)", msg->len);
+        return -EMSGSIZE;
     }
 
-    size_t mic_len = (segmented && tx->ctx->send_szmic != BLE_MESH_SEG_SZMIC_SHORT &&
-                      net_buf_simple_tailroom(msg) >= BLE_MESH_MIC_LONG) ?
-                     BLE_MESH_MIC_LONG : BLE_MESH_MIC_SHORT;
-
-#if CONFIG_BLE_MESH_LONG_PACKET
-    bool long_pkt = tx->ctx->enh.long_pkt_cfg_used &&
-                    (tx->ctx->enh.long_pkt_cfg == BLE_MESH_LONG_PACKET_FORCE ||
-                     (tx->ctx->enh.long_pkt_cfg == BLE_MESH_LONG_PACKET_PREFER &&
-                      (size_t)msg->len + mic_len > BLE_MESH_TX_SDU_MAX));
-    size_t limit = long_pkt ?
-                   (segmented ? MIN(BLE_MESH_EXT_TX_SDU_MAX, BLE_MESH_EXT_SDU_MAX_LEN) :
-                    BLE_MESH_EXT_SDU_UNSEG_MAX + BLE_MESH_MIC_SHORT) :
-                   (segmented ? MIN(BLE_MESH_TX_SDU_MAX, BLE_MESH_SDU_MAX_LEN) :
-                    BLE_MESH_SDU_UNSEG_MAX + BLE_MESH_MIC_SHORT);
-
-    if (msg->len > limit - mic_len) {
-        if (!long_pkt && !tx->ctx->enh.long_pkt_cfg_used &&
-            msg->len <= MIN(BLE_MESH_EXT_TX_SDU_MAX, BLE_MESH_EXT_SDU_MAX_LEN) - mic_len) {
-            BT_ERR("Extended message length %d requires long packet mode, but long_pkt_cfg_used is false", msg->len);
-        } else {
-            BT_ERR("Too big message (len %d)", msg->len);
-        }
+    if ((msg->len <= MIN(BLE_MESH_EXT_TX_SDU_MAX, BLE_MESH_EXT_SDU_MAX_LEN) - BLE_MESH_MIC_SHORT) &&
+        (msg->len > MIN(BLE_MESH_TX_SDU_MAX, BLE_MESH_SDU_MAX_LEN) - BLE_MESH_MIC_SHORT) &&
+        !tx->ctx->enh.long_pkt_cfg_used) {
+        BT_ERR("Extended message length %d requires long packet mode, but long_pkt_cfg_used is false", msg->len);
         return -EMSGSIZE;
     }
 #else
-    if (msg->len > MIN(BLE_MESH_TX_SDU_MAX, BLE_MESH_SDU_MAX_LEN) - mic_len) {
+    if (msg->len > MIN(BLE_MESH_TX_SDU_MAX, BLE_MESH_SDU_MAX_LEN) - BLE_MESH_MIC_SHORT) {
         BT_ERR("Too big message (len %d)", msg->len);
         return -EMSGSIZE;
     }
@@ -1295,27 +1205,10 @@ int bt_mesh_model_publish(struct bt_mesh_model *model)
         return -EADDRNOTAVAIL;
     }
 
-#if CONFIG_BLE_MESH_LONG_PACKET
-    /* Publish buffers reserve BLE_MESH_MIC_LONG tailroom, and lengths > 11 are segmented. */
-    size_t mic_len = pub->send_szmic == BLE_MESH_SEG_SZMIC_SHORT ?
-                     BLE_MESH_MIC_SHORT : BLE_MESH_MIC_LONG;
-
-    if (pub->msg->len + mic_len > MAX(MIN(BLE_MESH_EXT_TX_SDU_MAX, BLE_MESH_EXT_SDU_MAX_LEN),
-                                      MIN(BLE_MESH_TX_SDU_MAX, BLE_MESH_SDU_MAX_LEN))) {
-        BT_ERR("Message does not fit maximum SDU size");
-        return -EMSGSIZE;
-    }
-    if ((pub->msg->len <= MIN(BLE_MESH_EXT_TX_SDU_MAX, BLE_MESH_EXT_SDU_MAX_LEN) - mic_len) &&
-        (pub->msg->len > MIN(BLE_MESH_TX_SDU_MAX, BLE_MESH_SDU_MAX_LEN) - mic_len)) {
-        tx.ctx->enh.long_pkt_cfg_used = true;
-        tx.ctx->enh.long_pkt_cfg = BLE_MESH_LONG_PACKET_PREFER;
-    }
-#else
     if (pub->msg->len + BLE_MESH_MIC_SHORT > MIN(BLE_MESH_TX_SDU_MAX, BLE_MESH_SDU_MAX_LEN)) {
         BT_ERR("Message does not fit maximum SDU size");
         return -EMSGSIZE;
     }
-#endif
 
     if (pub->count) {
         BT_WARN("Clearing publish retransmit timer");
@@ -1352,7 +1245,6 @@ int bt_mesh_model_publish(struct bt_mesh_model *model)
     bt_mesh_model_pub_use_directed(&tx, pub->directed_pub_policy);
 #endif /* CONFIG_BLE_MESH_DF_SRV */
 
-    pub->period_start = 0;
     pub->count = BLE_MESH_PUB_TRANSMIT_COUNT(pub->retransmit);
 
     BT_INFO("PubCount %u PubInterval %u",
@@ -1513,14 +1405,12 @@ size_t bt_mesh_rx_devkey_size(void)
 #endif /* !CONFIG_BLE_MESH_NODE && CONFIG_BLE_MESH_PROVISIONER */
 
 #if CONFIG_BLE_MESH_NODE && CONFIG_BLE_MESH_PROVISIONER
-    if (bt_mesh_is_provisioned()) {
-        size += 1;
+    size = 1;
 #if CONFIG_BLE_MESH_RPR_SRV
-        if (bt_mesh_dev_key_ca_valid()) {
-            size += 1;
-        }
-#endif /* CONFIG_BLE_MESH_RPR_SRV */
+    if (bt_mesh_dev_key_ca_valid()) {
+        size += 1;
     }
+#endif /* CONFIG_BLE_MESH_RPR_SRV */
     if (bt_mesh_is_provisioner_en()) {
         size += 1;
     }
@@ -1552,20 +1442,23 @@ const uint8_t *bt_mesh_rx_devkey_get(size_t index, uint16_t src)
 #endif /* !CONFIG_BLE_MESH_NODE && CONFIG_BLE_MESH_PROVISIONER */
 
 #if CONFIG_BLE_MESH_NODE && CONFIG_BLE_MESH_PROVISIONER
-    size_t idx = 0U;
-
-    if (bt_mesh_is_provisioned()) {
-        if (index == idx++) {
-            key = bt_mesh.dev_key;
-        }
+    if (index == 0) {
+        key = bt_mesh.dev_key;
+    } else
 #if CONFIG_BLE_MESH_RPR_SRV
-        else if (bt_mesh_dev_key_ca_valid() && index == idx++) {
-            key = bt_mesh.dev_key_ca;
-        }
+    if (index == 1 && bt_mesh_dev_key_ca_valid()) {
+        /* If index == 1, there are two cases.
+         *  1. bt_mesh_dev_key_ca_valid() is true, it should be return bt_mesh.dev_key_ca.
+         *  2. bt_mesh_is_provisioner_en() is true, it should be return bt_mesh_provisioner_dev_key_get(src).
+         *
+         * If index == 2, that means bt_mesh_dev_key_ca_valid() and bt_mesh_is_provisioner_en() are true.
+         * So the previous round of function bt_mesh_rx_devkey_get(1, src) will return bt_mesh.dev_key_ca.
+         * Then this round of function bt_mesh_rx_devkey_get(2, src) will return bt_mesh_provisioner_dev_key_get(src).
+         */
+        key = bt_mesh.dev_key_ca;
+    } else
 #endif /* CONFIG_BLE_MESH_RPR_SRV */
-    }
-
-    if (!key && bt_mesh_is_provisioner_en() && index == idx++) {
+    {
         key = bt_mesh_provisioner_dev_key_get(src);
     }
 #endif /* CONFIG_BLE_MESH_NODE && CONFIG_BLE_MESH_PROVISIONER */

@@ -209,7 +209,6 @@ typedef struct {
     struct bt_mesh_msg_ctx ctx;
     int32_t  timeout;
     struct k_delayed_work timer;    /* Time used to get response. Only for internal use. */
-    uint8_t flags;                  /* Request ownership/pending state, protected by op_lock. */
 } bt_mesh_dfu_cli_req_t;
 
 /** Firmware Update Client model instance.
@@ -244,8 +243,6 @@ struct bt_mesh_dfu_cli_xfer_blob_params {
     uint8_t block_size_log;
     /** Base chunk size. May be smaller for the last chunk. */
     uint16_t chunk_size;
-    /* Enhanced parameters for message context in blob chunks  */
-    bt_mesh_msg_enh_params_t chunk_enh_params;
 };
 
 /** Firmware Update Client transfer parameters: */
@@ -261,9 +258,6 @@ struct bt_mesh_dfu_cli_xfer {
      */
     const struct bt_mesh_dfu_cli_xfer_blob_params *blob_params;
 };
-
-void dfu_targets_free(void);
-struct bt_mesh_blob_cli_inputs *dfu_targets_alloc(struct bt_mesh_blob_cli_inputs *src);
 
 /** @brief Start distributing a DFU.
  *

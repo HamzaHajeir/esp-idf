@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2015-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2015-2025 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -50,7 +50,7 @@ typedef struct adc_continuous_ctx_t *adc_continuous_handle_t;
  * @brief ADC continuous mode driver initial configurations
  */
 typedef struct {
-    uint32_t max_store_buf_size;    ///< Conversion result pool capacity in bytes. Must be a nonzero multiple of `SOC_ADC_DIGI_RESULT_BYTES`.
+    uint32_t max_store_buf_size;    ///< Max length of the conversion results that driver can store, in bytes.
     uint32_t conv_frame_size;       ///< Conversion frame size, in bytes. This should be in multiples of `SOC_ADC_DIGI_DATA_BYTES_PER_CONV`.
     struct {
         uint32_t flush_pool: 1;     ///< Flush the internal pool when the pool is full.
@@ -161,13 +161,6 @@ esp_err_t adc_continuous_start(adc_continuous_handle_t handle);
 /**
  * @brief Read bytes from ADC under continuous mode.
  *
- * @note Raw ADC codes are intended for further processing. To obtain a voltage in mV, parse
- *       the buffer first, then use :cpp:func:`adc_cali_raw_to_voltage`, or
- *       :cpp:func:`adc_cali_chan_raw_to_voltage` when the scheme needs the channel.
- * @note On targets with :c:macro:`SOC_ADC_DIFF_SUPPORTED`, each sample's data field is a
- *       17-bit comparator vector, not a monotonic code. Even-numbered channels are N-side
- *       and odd-numbered channels are P-side. Convert with :cpp:func:`adc_cali_chan_raw_to_voltage`.
- *
  * @param[in]  handle              ADC continuous mode driver handle
  * @param[out] buf                 Conversion result buffer to read from ADC. Suggest convert to `adc_digi_output_data_t` for `ADC Conversion Results`.
  *                                 See the subsection `Driver Backgrounds` in this header file to learn about this concept.
@@ -251,7 +244,7 @@ esp_err_t adc_continuous_channel_to_io(adc_unit_t unit_id, adc_channel_t channel
 typedef struct {
     adc_unit_t unit;        ///< ADC unit (ADC_UNIT_1 or ADC_UNIT_2)
     adc_channel_t channel;  ///< ADC channel number (0-9)
-    uint32_t raw_data;      ///< ADC raw data value.
+    uint32_t raw_data;      ///< ADC raw data value (0-4095, 12-bit resolution)
     bool valid;             ///< Whether the data is valid
 } adc_continuous_data_t;
 
@@ -284,18 +277,20 @@ esp_err_t adc_continuous_parse_data(adc_continuous_handle_t handle,
  * @brief Read and parse ADC continuous mode data in one call
  *
  * @param[in] handle        ADC continuous mode driver handle
- * @param[out] parsed_data  Output array with room for @p max_samples entries.
- *                          On success, the first `*num_samples` entries hold parsed results.
- *                          Note that the remaining entries may also be modified.
- * @param[in] max_samples   Capacity of the parsed_data array in samples. Must be nonzero.
+ * @param[out] parsed_data  Parsed data array
+ * @param[in] max_samples   Maximum number of samples that can be stored in parsed_data array
  * @param[out] num_samples  Number of samples actually parsed and stored in parsed_data
  * @param[in] timeout_ms    Timeout in milliseconds
+ *
+ * @note This function automatically handles raw data buffer allocation and cleanup.
+ *       User only needs to provide parsed_data array and specify max_samples.
  *
  * @return
  *         - ESP_OK: Success
  *         - ESP_ERR_INVALID_ARG: Invalid arguments
- *         - ESP_ERR_INVALID_STATE: ADC continuous mode is stopped
+ *         - ESP_ERR_INVALID_SIZE: Buffer size issues or overflow detected
  *         - ESP_ERR_TIMEOUT: Operation timed out
+ *         - ESP_ERR_NO_MEM: Memory allocation failed
  */
 esp_err_t adc_continuous_read_parse(adc_continuous_handle_t handle,
                                     adc_continuous_data_t *parsed_data,

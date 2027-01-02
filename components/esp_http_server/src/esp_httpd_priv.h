@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2018-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2018-2025 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -17,7 +17,6 @@
 
 #include <esp_http_server.h>
 #include "osal.h"
-#include "freertos/semphr.h"
 #include "sdkconfig.h"
 
 #ifdef __cplusplus
@@ -46,26 +45,11 @@ struct httpd_ctrl_data {
     enum httpd_ctrl_msg {
         HTTPD_CTRL_SHUTDOWN,
         HTTPD_CTRL_WORK,
-        HTTPD_CTRL_CLOSE_SESSION,   /*!< Close hc_work_arg if it still has hc_sess_id and hc_fd */
-        HTTPD_CTRL_MAX,             /*!< Also a no-op message to wake select() */
+        HTTPD_CTRL_MAX,
     } hc_msg;
     httpd_work_fn_t hc_work;
     void *hc_work_arg;
-    uint32_t hc_sess_id;
-    int hc_fd;
 };
-
-#if CONFIG_HTTPD_QUEUE_WORK_BLOCKING
-#define HTTPD_CTRL_QUEUE_WAIT portMAX_DELAY
-#else
-#define HTTPD_CTRL_QUEUE_WAIT 0
-#endif
-
-struct httpd_data;
-
-/* Reserve a control queue slot within @p wait (else ESP_ERR_TIMEOUT) and send @p msg;
- * on ESP_FAIL the slot is released */
-esp_err_t httpd_ctrl_send(struct httpd_data *hd, struct httpd_ctrl_data *msg, TickType_t wait);
 
 /**
  * @brief Thread related data for internal use
@@ -85,12 +69,6 @@ struct thread_data {
  */
 struct sock_db {
     int fd;                                 /*!< The file descriptor for this socket */
-    uint32_t sess_id;                       /*!< Unique per connection, never 0 */
-    bool close_deferred;                    /*!< Server task only: close once the async request ends */
-    bool close_requested;                   /*!< Server task only: close asked; not served until it runs */
-    bool close_queued;                      /*!< Server task only: own close message in flight */
-    bool close_peer_gone;                   /*!< Server task only: WS peer left; out of select() */
-    uint32_t close_sent_at;                 /*!< Server task only: ctrl_consumed when close was sent */
     void *ctx;                              /*!< A custom context for this socket */
     bool ignore_sess_ctx_changes;           /*!< Flag indicating if session context changes should be ignored */
     void *transport_ctx;                    /*!< A custom 'transport' context for this socket, to be used by send/recv/pending */
@@ -101,16 +79,15 @@ struct sock_db {
     httpd_recv_func_t recv_fn;              /*!< Receive function for this socket */
     httpd_pending_func_t pending_fn;        /*!< Pending function for this socket */
     uint64_t lru_counter;                   /*!< LRU Counter indicating when the socket was last used */
+    bool lru_socket;                        /*!< Flag indicating LRU socket */
     char pending_data[PARSER_BLOCK_SIZE];   /*!< Buffer for pending data to be received */
     size_t pending_len;                     /*!< Length of pending data to be received */
     bool for_async_req;                     /*!< If true, the socket will not be LRU purged */
 #ifdef CONFIG_HTTPD_WS_SUPPORT
     bool ws_handshake_done;                 /*!< True if it has done WebSocket handshake (if this socket is a valid WS) */
     bool ws_close;                          /*!< Set to true to close the socket later (when WS Close frame received) */
-    bool ws_close_sent;                     /*!< Set to true once this endpoint has sent its own WS Close frame */
     esp_err_t (*ws_handler)(httpd_req_t *r);   /*!< WebSocket handler, leave to null if it's not WebSocket */
     bool ws_control_frames;                         /*!< WebSocket flag indicating that control frames should be passed to user handlers */
-    esp_err_t (*ws_control_handler)(httpd_req_t *r, httpd_ws_frame_t *frame); /*!< Dedicated WebSocket control-frame handler, NULL if not used */
     void *ws_user_ctx;                         /*!< Pointer to user context data which will be available to handler for websocket*/
 #endif
 };
@@ -121,7 +98,6 @@ struct sock_db {
  */
 struct httpd_req_aux {
     struct sock_db *sd;                             /*!< Pointer to socket database */
-    uint32_t        sess_id;                        /*!< Session id at receive time; an async copy keeps it */
     char           *scratch;                        /*!< Temporary buffer for our operations (1 byte extra for null termination) */
     size_t          scratch_size_limit;             /*!< Scratch buffer size limit (By default this value is set to CONFIG_HTTPD_MAX_REQ_HDR_LEN, overwrite is possible) */
     size_t          scratch_cur_size;               /*!< Scratch buffer cur size (By default this value is set to CONFIG_HTTPD_MAX_URI_LEN, overwrite is possible) */
@@ -154,13 +130,13 @@ struct httpd_data {
     httpd_config_t config;                  /*!< HTTPD server configuration */
     int listen_fd;                          /*!< Server listener FD */
     int ctrl_fd;                            /*!< Ctrl message receiver FD */
-    SemaphoreHandle_t ctrl_sock_semaphore;  /*!< Ctrl mbox slot reservation (sized to LWIP_UDP_RECVMBOX_SIZE) */
+#if CONFIG_HTTPD_QUEUE_WORK_BLOCKING
+    SemaphoreHandle_t ctrl_sock_semaphore;  /*!< Ctrl socket semaphore */
+#endif
     int msg_fd;                             /*!< Ctrl message sender FD */
     struct thread_data hd_td;               /*!< Information for the HTTPD thread */
     struct sock_db *hd_sd;                  /*!< The socket database */
     int hd_sd_active_count;                 /*!< The number of the active sockets */
-    uint32_t next_sess_id;                  /*!< Last session id given out. Server task only */
-    uint32_t ctrl_consumed;                 /*!< Datagrams read from the control socket; wraps. Server task only */
     httpd_uri_t **hd_calls;                 /*!< Registered URI handlers */
     struct httpd_req hd_req;                /*!< The current HTTPD request */
     struct httpd_req_aux hd_req_aux;        /*!< Additional data about the HTTPD request kept unexposed */
@@ -170,27 +146,6 @@ struct httpd_data {
     /* Array of registered error handler functions */
     httpd_err_handler_func_t *err_handler_fns;
 };
-
-/**
- * @brief   Check if the caller is running on the HTTPD task of this server
- *
- * The HTTPD task is the only consumer of the control queue. Code running on
- * it must not wait for something that only this task can complete, so some
- * APIs need to know if they were called on it.
- *
- * The result is meaningful only while the server is running: the handle is
- * not cleared when the server task exits.
- *
- * @param[in] hd    Server instance data
- *
- * @return
- *  - true  : The caller is the HTTPD task of this server
- *  - false : The caller is any other task
- */
-static inline bool httpd_is_server_task(const struct httpd_data *hd)
-{
-    return httpd_os_thread_handle() == hd->hd_td.handle;
-}
 
 /**
  * @brief Options for receiving HTTP request data
@@ -238,30 +193,6 @@ struct sock_db *httpd_sess_get_free(struct httpd_data *hd);
  * @return pointer into the socket DB, or NULL if not found
  */
 struct sock_db *httpd_sess_get(struct httpd_data *hd, int sockfd);
-
-struct sock_db *httpd_sess_get_by_id(struct httpd_data *hd, int sockfd, uint32_t sess_id);
-
-/**
- * @brief The control message that closes @p session if it still has its
- *        current sess_id and the fd @p sockfd.
- */
-static inline struct httpd_ctrl_data httpd_sess_close_msg(struct sock_db *session, int sockfd)
-{
-    return (struct httpd_ctrl_data) {
-        .hc_msg = HTTPD_CTRL_CLOSE_SESSION,
-        .hc_work_arg = session,
-        .hc_sess_id = session->sess_id,
-        .hc_fd = sockfd,
-    };
-}
-
-/* Server task only. Close @p session if it still has @p sess_id and @p sockfd. Also clears
- * close_requested and close_queued, so the server does not send its own close again. */
-void httpd_sess_close_by_id(struct httpd_data *hd, struct sock_db *session, uint32_t sess_id, int sockfd);
-
-/* Server task only. Delete @p session now or, if it is async, once the request
- * completes (returns true). Does not disconnect: a failed handler's copy still responds. */
-bool httpd_sess_close_or_defer(struct httpd_data *hd, struct sock_db *session);
 
 /**
  * @brief Delete sessions whose FDs have became invalid.
@@ -368,8 +299,6 @@ bool httpd_sess_pending(struct httpd_data *hd, struct sock_db *session);
  * This may be useful if new clients are requesting for connection but
  * max number of connections is reached, in which case the client which
  * is inactive for the longest will be removed from the session.
- * Server task only; never waits. While another session's slot is about to be
- * freed, nothing is purged and that session's queued close, if any, is sent again.
  *
  * @param[in] hd  Server instance data
  *
@@ -475,6 +404,19 @@ esp_err_t httpd_req_new(struct httpd_data *hd, struct sock_db *sd);
  *  - ESP_FAIL  : otherwise.
  */
 esp_err_t httpd_req_delete(struct httpd_data *hd);
+
+/**
+ * @brief   For handling HTTP errors by invoking registered
+ *          error handler function
+ *
+ * @param[in] req     Pointer to the HTTP request for which error occurred
+ * @param[in] error   Error type
+ *
+ * @return
+ *  - ESP_OK    : error handled successful
+ *  - ESP_FAIL  : failure indicates that the underlying socket needs to be closed
+ */
+esp_err_t httpd_req_handle_err(httpd_req_t *req, httpd_err_code_t error);
 
 /** End of Group : Parsing
  * @}
@@ -592,23 +534,17 @@ int httpd_default_recv(httpd_handle_t hd, int sockfd, char *buf, size_t buf_len,
 
 
 /**
- * @brief   Respond to a WebSocket opening handshake.
- *
- * On any RFC 6455 §4.2.1 handshake validation failure (missing Host,
- * malformed Sec-WebSocket-Key, unsupported Sec-WebSocket-Version, etc.),
- * this function sends the appropriate HTTP error response (400 Bad Request
- * or 426 Upgrade Required) to the client itself and returns ESP_FAIL.
- * Callers MUST NOT attempt to send another response on the ESP_FAIL path.
+ * @brief   This function is for responding a WebSocket handshake
  *
  * @param[in] req                       Pointer to handshake request that will be handled
  * @param[in] supported_subprotocol     Pointer to the subprotocol supported by this URI
  * @return
- *  - ESP_OK                        : Handshake successful; 101 Switching Protocols sent
- *  - ESP_ERR_INVALID_ARG           : @p req or its aux pointer is NULL
- *  - ESP_ERR_INVALID_STATE         : Handshake was already performed on this session
- *  - ESP_FAIL                      : Handshake-validation failure (HTTP error already sent),
- *                                    memory allocation failure, hash/encode failure,
- *                                    or socket send failure
+ *  - ESP_OK                        : When handshake is successful
+ *  - ESP_ERR_NOT_FOUND             : When some headers (Sec-WebSocket-*) are not found
+ *  - ESP_ERR_INVALID_VERSION       : The WebSocket version is not "13"
+ *  - ESP_ERR_INVALID_STATE         : Handshake was done beforehand
+ *  - ESP_ERR_INVALID_ARG           : Argument is invalid (null or non-WebSocket)
+ *  - ESP_FAIL                      : Socket failures
  */
 esp_err_t httpd_ws_respond_server_handshake(httpd_req_t *req, const char *supported_subprotocol);
 
@@ -625,66 +561,6 @@ esp_err_t httpd_ws_respond_server_handshake(httpd_req_t *req, const char *suppor
  */
 esp_err_t httpd_ws_get_frame_type(httpd_req_t *req);
 
-#ifdef CONFIG_HTTPD_WS_SUPPORT
-/* Control frames carry at most 125 bytes of payload (RFC 6455 §5.5). These values
- * match the historical auto-reply path: a 128-byte receive buffer, and a 126-byte
- * cap passed to httpd_ws_recv_frame(). */
-#define HTTPD_WS_CTRL_FRAME_BUF_LEN     128
-#define HTTPD_WS_CTRL_FRAME_MAX_LEN     126
-
-/**
- * @brief   Receive the body of a WebSocket control frame into a caller buffer.
- *
- * @note    The opcode/FIN must already have been decoded by httpd_ws_get_frame_type().
- *          On success @p frame describes the received (unmasked) control frame with
- *          @p frame->payload pointing into @p buf.
- *
- * @param[in]  req      WebSocket request
- * @param[out] frame    Frame descriptor to populate
- * @param[in]  buf      Caller-owned buffer of at least HTTPD_WS_CTRL_FRAME_BUF_LEN bytes
- * @param[in]  max_len  Maximum payload length to accept
- * @return
- *  - ESP_OK                : Frame received
- *  - ESP_ERR_INVALID_STATE : Frame could not be fully received
- */
-esp_err_t httpd_ws_recv_control_frame(httpd_req_t *req, httpd_ws_frame_t *frame, uint8_t *buf, size_t max_len);
-
-/**
- * @brief   Send the protocol reply for a received WebSocket control frame.
- *
- * @note    PING is answered with a PONG echoing the payload. CLOSE is answered with
- *          a CLOSE that echoes the received status code and reason when
- *          CONFIG_HTTPD_WS_STRICTER_RFC6455 is set, and with an empty CLOSE
- *          otherwise. All other control frames (for example PONG) require no reply.
- *
- * @param[in] req    WebSocket request
- * @param[in] frame  Control frame previously received (modified in place)
- * @return
- *  - ESP_OK  : Reply sent (or none needed)
- *  - others  : Socket send failure
- */
-esp_err_t httpd_ws_reply_to_control_frame(httpd_req_t *req, httpd_ws_frame_t *frame);
-
-/**
- * @brief   Handle an incoming WebSocket control frame via the dedicated control handler.
- *
- * @note    Used only when a ws_control_handler is registered (handle_ws_control_frames
- *          must be true). The server receives the frame body and hands it to the
- *          control handler, which owns the protocol reply. The server does not reply
- *          on its own, so a handler that answers a PING cannot produce a duplicate
- *          PONG on the wire. A handler error is propagated so the caller closes the
- *          socket.
- *
- * @param[in] req    WebSocket request
- * @return
- *  - ESP_OK                : Control frame received and handled
- *  - ESP_ERR_INVALID_ARG   : Argument is invalid (null request aux or session)
- *  - ESP_ERR_INVALID_STATE : No control handler registered for this session
- *  - others                : Control handler error, or frame could not be received
- */
-esp_err_t httpd_ws_handle_control_frame(httpd_req_t *req);
-#endif /* CONFIG_HTTPD_WS_SUPPORT */
-
 /**
  * @brief   Trigger an httpd session close externally
  *
@@ -693,7 +569,6 @@ esp_err_t httpd_ws_handle_control_frame(httpd_req_t *req);
  *
  * @param[in] handle    Handle to server returned by httpd_start
  * @param[in] session   Session to be closed
- * @param[in] sockfd    The fd the close is for; skipped if the session no longer has it
  *
  * @return
  *  - ESP_OK    : On successfully initiating closure
@@ -701,26 +576,7 @@ esp_err_t httpd_ws_handle_control_frame(httpd_req_t *req);
  *  - ESP_ERR_NOT_FOUND   : Socket fd not found
  *  - ESP_ERR_INVALID_ARG : Null arguments
  */
-esp_err_t httpd_sess_trigger_close_(httpd_handle_t handle, struct sock_db *session, int sockfd);
-
-/**
- * @brief   Server task only. Request the close of @p session, after the work already
- *          queued; it is no longer served. Never waits: the close message is sent now
- *          if a slot is free, else as soon as one frees up.
- */
-void httpd_sess_request_close(struct httpd_data *hd, struct sock_db *session);
-
-/**
- * @brief   Server task only. Record the result @p err of sending the close
- *          message of @p session; on failure the close stays requested.
- */
-void httpd_ctrl_close_sent(struct httpd_data *hd, struct sock_db *session, esp_err_t err);
-
-/**
- * @brief   Server task only. A session whose requested close has no message
- *          queued yet, or NULL.
- */
-struct sock_db *httpd_sess_get_close_requested(struct httpd_data *hd);
+esp_err_t httpd_sess_trigger_close_(httpd_handle_t handle, struct sock_db *session);
 
 /** End of WebSocket related functions
  * @}
@@ -749,6 +605,8 @@ static inline void esp_http_server_dispatch_event(int32_t event_id, const void* 
     (void) event_data_size;
 }
 #endif // CONFIG_HTTPD_ENABLE_EVENTS
+
+esp_err_t httpd_crypto_sha1(const uint8_t *data, size_t data_len, uint8_t *hash);
 
 #ifdef __cplusplus
 }

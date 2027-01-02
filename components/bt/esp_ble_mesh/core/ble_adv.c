@@ -2,7 +2,7 @@
 
 /*
  * SPDX-FileCopyrightText: 2017 Intel Corporation
- * SPDX-FileContributor: 2018-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileContributor: 2018-2025 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -262,10 +262,14 @@ int bt_mesh_start_ble_advertising(const struct bt_mesh_ble_adv_param *param,
             BT_WARN("Send BLE adv packet only once");
 
             tx->param.count = 0;
+            net_buf_unref(buf);
             return 0;
         }
 
         bt_mesh_atomic_set_bit(tx->flags, TIMER_INIT);
+    } else {
+        /* Send the BLE advertising packet only once */
+        net_buf_unref(buf);
     }
 
     return 0;
@@ -274,6 +278,7 @@ int bt_mesh_start_ble_advertising(const struct bt_mesh_ble_adv_param *param,
 int bt_mesh_stop_ble_advertising(uint8_t index)
 {
     struct bt_mesh_ble_adv_tx *tx = NULL;
+    bool unref = true;
 
     BT_DBG("StopBLEAdv, Index %u", index);
 
@@ -293,7 +298,15 @@ int bt_mesh_stop_ble_advertising(uint8_t index)
            !!bt_mesh_atomic_get(&BLE_MESH_ADV_BUSY(tx->buf)),
            tx->buf->ref);
 
-    ble_adv_tx_reset(tx, true);
+    /* busy 1, ref 1; busy 1, ref 2;
+     * busy 0, ref 0; busy 0, ref 1;
+     */
+
+    if (bt_mesh_atomic_get(&BLE_MESH_ADV_BUSY(tx->buf)) &&
+        tx->buf->ref == 1U) {
+        unref = false;
+    }
+    ble_adv_tx_reset(tx, unref);
 
     return 0;
 }

@@ -17,7 +17,6 @@
 #include "esp_wifi_types.h"
 #include "esp_wifi_crypto_types.h"
 #include "wpa_i.h"
-#include "l2_packet/l2_packet.h"
 
 struct wpa_sm;
 extern struct wpa_sm gWpaSm;
@@ -30,6 +29,12 @@ bool wpa_sta_cur_pmksa_matches_akm(void);
 
 #define WPA_ASSERT  assert
 
+struct l2_ethhdr {
+    u8 h_dest[ETH_ALEN];
+    u8 h_source[ETH_ALEN];
+    be16 h_proto;
+} STRUCT_PACKED;
+
 #ifdef CONFIG_WPA3_COMPAT
 enum wpa_sm_conf_params {
     WPA_PARAM_RSN_OVERRIDE,
@@ -40,10 +45,6 @@ enum wpa_sm_conf_params {
 void wpa_sm_set_state(enum wpa_states state);
 
 void wpa_set_pmk(uint8_t *pmk, size_t pmk_length, const u8 *pmkid, bool cache_pmksa);
-
-#ifdef CONFIG_IEEE80211R
-void wpa_sm_set_xxkey(const u8 *xxkey, size_t len);
-#endif /* CONFIG_IEEE80211R */
 
 int wpa_michael_mic_failure(u16 isunicast);
 

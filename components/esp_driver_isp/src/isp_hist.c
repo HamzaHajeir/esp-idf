@@ -104,8 +104,7 @@ esp_err_t esp_isp_new_hist_controller(isp_proc_handle_t isp_proc, const esp_isp_
     esp_err_t ret = ESP_FAIL;
     ESP_RETURN_ON_FALSE(isp_proc && hist_cfg && ret_hdl, ESP_ERR_INVALID_ARG, TAG, "invalid argument: null pointer");
 
-    // always allocate memory from internal memory because the driver object contains atomic variable
-    isp_hist_ctlr_t hist_ctlr = heap_caps_calloc(1, sizeof(isp_hist_controller_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    isp_hist_ctlr_t hist_ctlr = heap_caps_calloc(1, sizeof(isp_hist_controller_t), ISP_MEM_ALLOC_CAPS);
     ESP_RETURN_ON_FALSE(hist_ctlr, ESP_ERR_NO_MEM, TAG, "no mem for hist controller");
     hist_ctlr->evt_que = xQueueCreateWithCaps(1, sizeof(isp_hist_result_t), ISP_MEM_ALLOC_CAPS);
     ESP_GOTO_ON_FALSE(hist_ctlr->evt_que, ESP_ERR_NO_MEM, err1, TAG, "no mem for hist event queue");
@@ -160,9 +159,7 @@ esp_err_t esp_isp_hist_controller_enable(isp_hist_ctlr_t hist_ctlr)
     ESP_RETURN_ON_FALSE(atomic_compare_exchange_strong(&hist_ctlr->fsm, &expected_fsm, ISP_FSM_ENABLE),
                         ESP_ERR_INVALID_STATE, TAG, "controller not in init state");
 
-    esp_os_enter_critical(&hist_ctlr->isp_proc->spinlock);
     isp_ll_enable_intr(hist_ctlr->isp_proc->hal.hw, ISP_LL_EVENT_HIST_MASK, true);
-    esp_os_exit_critical(&hist_ctlr->isp_proc->spinlock);
 
     return ESP_OK;
 }
@@ -175,9 +172,7 @@ esp_err_t esp_isp_hist_controller_disable(isp_hist_ctlr_t hist_ctlr)
     ESP_RETURN_ON_FALSE(atomic_compare_exchange_strong(&hist_ctlr->fsm, &expected_fsm, ISP_FSM_INIT),
                         ESP_ERR_INVALID_STATE, TAG, "controller not in enable state");
 
-    esp_os_enter_critical(&hist_ctlr->isp_proc->spinlock);
     isp_ll_enable_intr(hist_ctlr->isp_proc->hal.hw, ISP_LL_EVENT_HIST_MASK, false);
-    esp_os_exit_critical(&hist_ctlr->isp_proc->spinlock);
     esp_intr_disable(hist_ctlr->intr_handle);
 
     return ESP_OK;

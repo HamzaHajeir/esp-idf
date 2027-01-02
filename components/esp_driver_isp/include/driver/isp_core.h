@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2024 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -32,7 +32,6 @@ typedef struct {
     uint32_t h_res;                               ///< Input horizontal resolution, i.e. the number of pixels in a line
     uint32_t v_res;                               ///< Input vertical resolution, i.e. the number of lines in a frame
     color_raw_element_order_t bayer_order;        ///< Bayer order
-    uint32_t dma_burst_size;                      ///< DMA output burst length in units of 64-bit beats. Set to 0 to use the driver default
     int intr_priority;                            ///< The interrupt priority, range 0~3, if set to 0, the driver will try to allocate an interrupt with a relative low priority (1,2,3)
     struct {
         uint32_t bypass_isp   : 1;                ///< Bypass ISP pipelines
@@ -90,23 +89,6 @@ esp_err_t esp_isp_enable(isp_proc_handle_t proc);
  *         - ESP_ERR_INVALID_STATE Driver state is invalid.
  */
 esp_err_t esp_isp_disable(isp_proc_handle_t proc);
-
-/**
- * @brief Recover from a recoverable ISP error
- *
- * @note This function should NOT be called in an ISR context. Call it from task context after the
- *       cause of an error has been repaired. It clears the pending error events and re-enables
- *       their interrupt sources. A recoverable error source is automatically disabled before the
- *       ``on_error`` callback is invoked, preventing a persistent hardware error from repeatedly
- *       entering the ISR.
- *
- * @param[in] proc  ISP processor handle
- *
- * @return
- *        - ESP_OK: Succeeded
- *        - ESP_ERR_INVALID_ARG: Invalid argument
- */
-esp_err_t esp_isp_recover_from_error(isp_proc_handle_t proc);
 
 /*---------------------------------------------
                 Event Callbacks

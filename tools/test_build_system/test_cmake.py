@@ -1,11 +1,10 @@
-# SPDX-FileCopyrightText: 2023-2026 Espressif Systems (Shanghai) CO LTD
+# SPDX-FileCopyrightText: 2023-2025 Espressif Systems (Shanghai) CO LTD
 # SPDX-License-Identifier: Apache-2.0
 import json
 import logging
 import os
 import re
 import shutil
-import subprocess
 import sys
 from pathlib import Path
 
@@ -20,36 +19,24 @@ from test_build_system_helpers import run_cmake_and_build
 from test_build_system_helpers import run_idf_py
 
 
-# This test verifies ESP-IDF can be used as a library in custom CMake projects.
-# We use cmake configure only (not full build) and test representative targets from each arch.
+# This test checks multiple targets in one test function. It would be better to have each target
+# tested in a isolated test case, but that would mean doing idf_copy each time, and copying takes most of the time
 @pytest.mark.usefixtures('idf_copy')
-def test_build_custom_cmake_project(test_app_copy: Path, request: pytest.FixtureRequest) -> None:
+def test_build_custom_cmake_project(test_app_copy: Path) -> None:
+    # Test is compatible with any target. Random targets in the list are selected for performance reasons
     idf_path = Path(os.environ['IDF_PATH'])
-    is_buildv2 = request.config.getoption('buildv2', False)
-    if is_buildv2:
-        idf_as_lib_path = idf_path / 'examples' / 'build_system' / 'cmakev2' / 'features' / 'idf_as_lib'
-        base_cmake_args = ['-G', 'Ninja', '-DESP_PLATFORM=1']
-        target_var = 'IDF_TARGET'
-    else:
-        idf_as_lib_path = idf_path / 'examples' / 'build_system' / 'cmake' / 'idf_as_lib'
-        base_cmake_args = ['-G', 'Ninja']
-        target_var = 'TARGET'
-
-    # Test representative targets: Xtensa (esp32), RISC-V (esp32c3), and newest (esp32p4)
-    for target in ['esp32', 'esp32c3', 'esp32p4']:
-        logging.info(f'Test CMake configuration of ESP-IDF as a library for {target}')
-        # Use run_cmake (configure only) - compile_commands.json is generated during configure
-        run_cmake(
-            str(idf_as_lib_path),
-            *base_cmake_args,
+    for target in ['esp32', 'esp32c2', 'esp32c3', 'esp32c6', 'esp32h2', 'esp32p4', 'esp32s2', 'esp32s3']:
+        logging.info(f'Test build ESP-IDF as a library to a custom CMake projects for {target}')
+        run_cmake_and_build(
+            str(idf_path / 'examples' / 'build_system' / 'cmake' / 'idf_as_lib'),
+            '-G',
+            'Ninja',
             '-DCMAKE_TOOLCHAIN_FILE={}'.format(idf_path / 'tools' / 'cmake' / f'toolchain-{target}.cmake'),
-            f'-D{target_var}={target}',
+            f'-DTARGET={target}',
         )
         assert file_contains((test_app_copy / 'build' / 'compile_commands.json'), '"command"')
         shutil.rmtree(test_app_copy / 'build')
-        sdkconfig = idf_as_lib_path / 'sdkconfig'
-        if sdkconfig.exists():
-            sdkconfig.unlink()
+        os.remove(idf_path / 'examples' / 'build_system' / 'cmake' / 'idf_as_lib' / 'sdkconfig')
 
 
 @pytest.mark.skipif(
@@ -58,25 +45,16 @@ def test_build_custom_cmake_project(test_app_copy: Path, request: pytest.Fixture
 )
 @pytest.mark.usefixtures('idf_copy')
 @pytest.mark.usefixtures('test_app_copy')
-def test_build_custom_cmake_project_host(request: pytest.FixtureRequest) -> None:
+def test_build_custom_cmake_project_host() -> None:
     logging.info('Test build ESP-IDF as a library to a custom CMake projects for host')
     idf_path = Path(os.environ['IDF_PATH'])
-    is_buildv2 = request.config.getoption('buildv2', False)
-    if is_buildv2:
-        idf_as_lib_path = idf_path / 'examples' / 'build_system' / 'cmakev2' / 'features' / 'idf_as_lib'
-    else:
-        idf_as_lib_path = idf_path / 'examples' / 'build_system' / 'cmake' / 'idf_as_lib'
-    run_cmake_and_build(str(idf_as_lib_path), '-G', 'Ninja')
+    run_cmake_and_build(str(idf_path / 'examples' / 'build_system' / 'cmake' / 'idf_as_lib'), '-G', 'Ninja')
 
 
-def test_build_cmake_library_with_toolchain_flags(test_app_copy: Path, request: pytest.FixtureRequest) -> None:
+@pytest.mark.buildv2_skip('import_lib example uses cmakev1, not yet updated for buildv2 (IDF-14185)')
+def test_build_cmake_library_with_toolchain_flags(test_app_copy: Path) -> None:
     logging.info('Building a project with CMake library imported with modified toolchain flags')
     idf_path = Path(os.environ['IDF_PATH'])
-    is_buildv2 = request.config.getoption('buildv2', False)
-    if is_buildv2:
-        import_lib_path = idf_path / 'examples' / 'build_system' / 'cmakev2' / 'features' / 'import_lib'
-    else:
-        import_lib_path = idf_path / 'examples' / 'build_system' / 'cmake' / 'import_lib'
     # Enable Picolibc to verify that all flags are passed correctly to the external project.
     # In case something is missing, the build will fail on linking stage.
     # Note: To enable Picolibc, IDF_EXPERIMENTAL_FEATURES must also be set for now.
@@ -84,76 +62,13 @@ def test_build_cmake_library_with_toolchain_flags(test_app_copy: Path, request: 
         '\n'.join(['CONFIG_IDF_EXPERIMENTAL_FEATURES=y', 'CONFIG_LIBC_PICOLIBC=y'])
     )
 
+    import_lib_path = idf_path / 'examples' / 'build_system' / 'cmake' / 'import_lib'
     run_cmake_and_build(
         str(import_lib_path),
         '-G',
         'Ninja',
         f'-DSDKCONFIG_DEFAULTS={import_lib_path / "sdkconfig.defaults"};{test_app_copy / "sdkconfig.defaults"}',
     )
-
-
-def _run_cmake_from_dir(cmd: list[str], cwd: Path) -> None:
-    logging.debug('running {} in {}'.format(' '.join(cmd), cwd))
-    try:
-        subprocess.run(
-            cmd,
-            cwd=cwd,
-            check=True,
-            capture_output=True,
-            text=True,
-            encoding='utf-8',
-            errors='backslashreplace',
-        )
-    except subprocess.CalledProcessError as e:
-        logging.error('The following cmake command has failed: {}'.format(' '.join(cmd)))
-        logging.error(f'Working directory: {cwd}')
-        logging.error(f'Stdout: {e.stdout}')
-        logging.error(f'Stderr: {e.stderr}')
-        raise
-
-
-@pytest.mark.skipif(
-    sys.platform == 'win32',
-    reason='Symlink build directories are not exercised on Windows CI runners',
-)
-def test_build_cmake_library_symlink_build_dir(test_app_copy: Path, request: pytest.FixtureRequest) -> None:
-    """Reconfigure import_lib with CMAKE_BINARY_DIR as realpath then as a symlink.
-
-    First configure uses -B <physical dir> so CMAKE_C_FLAGS records
-    @<realpath>/toolchain/cflags. Second uses -B <symlink> so
-    IDF_TOOLCHAIN_BUILD_DIR keeps the symlink spelling. Without REALPATH
-    normalization, add_flags does not recognize the cached @ref and writes it
-    into the response file (gcc then recurses).
-
-    import_lib's ExternalProject also passes -DCMAKE_TOOLCHAIN_FILE, which is
-    the same path-mismatch surface as a nested IDF/external cmake.
-    """
-    logging.info('Configuring import_lib with realpath then symlink build dir')
-    idf_path = Path(os.environ['IDF_PATH'])
-    is_buildv2 = request.config.getoption('buildv2', False)
-    if is_buildv2:
-        import_lib_path = idf_path / 'examples' / 'build_system' / 'cmakev2' / 'features' / 'import_lib'
-    else:
-        import_lib_path = idf_path / 'examples' / 'build_system' / 'cmake' / 'import_lib'
-
-    real_build = test_app_copy / 'build_real'
-    real_build.mkdir()
-    link_build = test_app_copy / 'build'
-    link_build.symlink_to(real_build.resolve(), target_is_directory=True)
-
-    # Do not use run_cmake() as cwd: chdir into a symlink makes Linux getcwd()
-    # return the physical path, which hides the second-configure spelling.
-    cmake_base = ['cmake', '-G', 'Ninja', '-S', str(import_lib_path)]
-    _run_cmake_from_dir(cmake_base + ['-B', str(real_build)], test_app_copy)
-    _run_cmake_from_dir(cmake_base + ['-B', str(link_build)], test_app_copy)
-
-    # Response files must not contain @refs (recursion into toolchain response files).
-    toolchain_dir = link_build / 'toolchain'
-    for resp_name in ('cflags', 'cxxflags', 'asmflags', 'ldflags'):
-        resp_file = toolchain_dir / resp_name
-        assert resp_file.is_file(), f'missing response file {resp_file}'
-        for line in resp_file.read_text(encoding='utf-8').splitlines():
-            assert not line.startswith('@'), f'recursive @response-file ref in {resp_name}: {line}'
 
 
 def check_flag_in_compile_commands(build_dir: Path, flag_to_find: str) -> None:
@@ -188,37 +103,22 @@ def check_flag_in_compile_commands(build_dir: Path, flag_to_find: str) -> None:
                 assert False, f'{flag_to_find} not found in {command}'
 
 
-def test_build_cmake_library_psram_workaround(test_app_copy: Path, request: pytest.FixtureRequest) -> None:
+@pytest.mark.buildv2_skip('import_lib example uses cmakev1, not yet updated for buildv2 (IDF-14185)')
+def test_build_cmake_library_psram_workaround(test_app_copy: Path) -> None:
     logging.info(
         'Building a project with CMake library imported and PSRAM workaround, all files compile with workaround'
     )
     idf_path = Path(os.environ['IDF_PATH'])
-    is_buildv2 = request.config.getoption('buildv2', False)
     (test_app_copy / 'sdkconfig.defaults').write_text(
         '\n'.join(['CONFIG_SPIRAM=y', 'CONFIG_SPIRAM_CACHE_WORKAROUND=y'])
     )
-    if is_buildv2:
-        # Use buildv2_test_app and add esp_psram via CMakeLists placeholder
-        replace_in_file(
-            test_app_copy / 'main' / 'CMakeLists.txt',
-            '# placeholder_inside_idf_component_register',
-            'REQUIRES esp_psram',
-        )
-        run_cmake(
-            '..',
-            '-G',
-            'Ninja',
-            '-DSDKCONFIG_DEFAULTS={}'.format(test_app_copy / 'sdkconfig.defaults'),
-        )
-    else:
-        import_lib_path = idf_path / 'examples' / 'build_system' / 'cmake' / 'import_lib'
-        run_cmake(
-            '-G',
-            'Ninja',
-            '-DCOMPONENTS=main;esp_psram',
-            '-DSDKCONFIG_DEFAULTS={}'.format(test_app_copy / 'sdkconfig.defaults'),
-            str(import_lib_path),
-        )
+    run_cmake(
+        '-G',
+        'Ninja',
+        '-DCOMPONENTS=main;esp_psram',
+        '-DSDKCONFIG_DEFAULTS={}'.format(test_app_copy / 'sdkconfig.defaults'),
+        str(idf_path / 'examples' / 'build_system' / 'cmake' / 'import_lib'),
+    )
     check_flag_in_compile_commands(test_app_copy, '-mfix-esp32-psram-cache-issue')
 
 
@@ -247,60 +147,38 @@ def test_build_cmake_library_psram_strategies(idf_py: IdfPyFunc, test_app_copy: 
         (test_app_copy / 'sdkconfig').unlink()
 
 
-def test_defaults_unspecified_build_args(idf_copy: Path, request: pytest.FixtureRequest) -> None:
-    is_buildv2 = request.config.getoption('buildv2', False)
-    if is_buildv2:
-        logging.info('PROJECT_DIR set correctly by build system v2')
-        idf_as_lib_path = idf_copy / 'examples' / 'build_system' / 'cmakev2' / 'features' / 'idf_as_lib'
-        cmake_args = [
-            '..',
-            '-G',
-            'Ninja',
-            '-DCMAKE_TOOLCHAIN_FILE={}'.format(str(idf_copy / 'tools' / 'cmake' / 'toolchain-esp32.cmake')),
-            '-DESP_PLATFORM=1',
-            '-DIDF_TARGET=esp32',
-        ]
-    else:
-        logging.info('Defaults set properly for unspecified idf_build_process args')
-        idf_as_lib_path = idf_copy / 'examples' / 'build_system' / 'cmake' / 'idf_as_lib'
-        cmake_args = [
-            '..',
-            '-G',
-            'Ninja',
-            '-DCMAKE_TOOLCHAIN_FILE={}'.format(str(idf_copy / 'tools' / 'cmake' / 'toolchain-esp32.cmake')),
-            '-DTARGET=esp32',
-        ]
+def test_defaults_unspecified_build_args(idf_copy: Path) -> None:
+    logging.info('Defaults set properly for unspecified idf_build_process args')
+    idf_as_lib_path = idf_copy / 'examples' / 'build_system' / 'cmake' / 'idf_as_lib'
     append_to_file(
         idf_as_lib_path / 'CMakeLists.txt',
         '\n'.join(['idf_build_get_property(project_dir PROJECT_DIR)', 'message("Project directory: ${project_dir}")']),
     )
-    ret = run_cmake(*cmake_args, workdir=idf_as_lib_path)
+    ret = run_cmake(
+        '..',
+        '-G',
+        'Ninja',
+        '-DCMAKE_TOOLCHAIN_FILE={}'.format(str(idf_copy / 'tools' / 'cmake' / 'toolchain-esp32.cmake')),
+        '-DTARGET=esp32',
+        workdir=idf_as_lib_path,
+    )
     assert f'Project directory: {str(idf_as_lib_path.as_posix())}' in ret.stderr
 
 
-def test_build_example_on_host(default_idf_env: EnvDict, request: pytest.FixtureRequest) -> None:
+def test_build_example_on_host(default_idf_env: EnvDict) -> None:
     logging.info('Test if it can build the example to run on host')
     idf_path = Path(default_idf_env.get('IDF_PATH'))
-    is_buildv2 = request.config.getoption('buildv2', False)
-    if is_buildv2:
-        idf_as_lib_path = Path(idf_path, 'examples', 'build_system', 'cmakev2', 'features', 'idf_as_lib')
-        cmake_configure_args = [
-            '..',
-            f'-DCMAKE_TOOLCHAIN_FILE={idf_path}/tools/cmake/toolchain-esp32.cmake',
-            '-DESP_PLATFORM=1',
-            '-DIDF_TARGET=esp32',
-            '-GNinja',
-        ]
-    else:
-        idf_as_lib_path = Path(idf_path, 'examples', 'build_system', 'cmake', 'idf_as_lib')
-        cmake_configure_args = [
-            '..',
-            f'-DCMAKE_TOOLCHAIN_FILE={idf_path}/tools/cmake/toolchain-esp32.cmake',
-            '-DTARGET=esp32',
-            '-GNinja',
-        ]
+    idf_as_lib_path = Path(idf_path, 'examples', 'build_system', 'cmake', 'idf_as_lib')
     try:
-        run_cmake(*cmake_configure_args, workdir=idf_as_lib_path)
+        target = 'esp32'
+        run_cmake(
+            '..',
+            f'-DCMAKE_TOOLCHAIN_FILE={idf_path}/tools/cmake/toolchain-{target}.cmake',
+            f'-DTARGET={target}',
+            '-GNinja',
+            workdir=idf_as_lib_path,
+        )
+
         run_cmake('--build', '.', workdir=idf_as_lib_path)
     finally:
         shutil.rmtree(idf_as_lib_path / 'build', ignore_errors=True)
@@ -351,9 +229,7 @@ def test_cmake_preset_basic_functionality(test_app_copy: Path, default_idf_env: 
 
     # Test default preset auto-selection
     ret = run_idf_py('reconfigure')
-    # This informational note is emitted via the shared esp_pylib logger's note(), which writes
-    # to stdout (warnings/errors go to stderr).
-    assert "CMake presets file found but no preset name given; using 'default' preset" in ret.stdout
+    assert "CMake presets file found but no preset name given; using 'default' preset" in ret.stderr
     assert (test_app_copy / 'build' / 'default').is_dir()
     assert (test_app_copy / 'build' / 'default' / 'sdkconfig').is_file()
     # Verify that sdkconfig is NOT in the project root, even when no preset is specified but auto-selected
@@ -505,96 +381,3 @@ def test_cmake_preset_sdkconfig_defaults_integration(test_app_copy: Path) -> Non
     sdkconfig_content = sdkconfig_path.read_text()
     assert 'CONFIG_LWIP_IPV6=y' in sdkconfig_content
     assert 'CONFIG_ESP_TASK_WDT_TIMEOUT_S=15' in sdkconfig_content
-
-
-def test_cmake_llvm_optimizations_framework(idf_copy: Path) -> None:
-    logging.info('Test CMake configuration of the LLVM optimization framework')
-    test_project = idf_copy / 'tools' / 'cmake' / 'tests' / 'llvm_optimizations'
-    # The standalone test project fakes the compiler ID and CONFIG_* variables to
-    # verify component/source scope flag selection, custom options, non-leakage
-    # to unselected sources, exported IDF_LLVM_OPT_* for stock CMake, and the
-    # non-Clang no-op. run_cmake raises on failure.
-    # Windows runners default to NMake; nmake is absent. Ninja is on PATH.
-    run_cmake(str(test_project), '-G', 'Ninja')
-
-
-@pytest.mark.skipif(shutil.which('cmake') is None, reason='CMake is not in PATH')
-def test_cmake_version_of_default_idf_env_matches_caller(default_idf_env: EnvDict) -> None:
-    logging.info('The environment for the tests keeps the CMake first in the PATH of pytest')
-    caller_cmake = shutil.which('cmake')
-    assert caller_cmake is not None
-    # Resolve the executable explicitly: on Windows, subprocess searches the PATH of
-    # the parent process, not the one in env.
-    env_cmake = shutil.which('cmake', path=default_idf_env['PATH'])
-    assert env_cmake is not None, 'CMake is not in the PATH of default_idf_env'
-    caller_version = subprocess.check_output([caller_cmake, '--version'], text=True).splitlines()[0]
-    env_version = subprocess.check_output([env_cmake, '--version'], env=default_idf_env, text=True).splitlines()[0]
-    assert env_version == caller_version, f'{env_cmake} is used instead of {caller_cmake}'
-
-
-def _cmake_version(env: EnvDict) -> tuple[int, ...]:
-    cmake = shutil.which('cmake', path=env['PATH'])
-    assert cmake is not None, 'CMake is not in the PATH of the test environment'
-    output = subprocess.check_output([cmake, '--version'], env=env, text=True)
-    match = re.search(r'cmake version (\d+)\.(\d+)', output)
-    assert match, f'Cannot parse the output of "cmake --version": {output}'
-    return tuple(int(part) for part in match.groups())
-
-
-def test_build_with_cmake_intermediate_dir_strategy_short(
-    idf_py: IdfPyFunc, test_app_copy: Path, default_idf_env: EnvDict
-) -> None:
-    if _cmake_version(default_idf_env) < (4, 2):
-        pytest.skip('CMAKE_INTERMEDIATE_DIR_STRATEGY requires CMake 4.2 or newer')
-    logging.info('The build ignores CMAKE_INTERMEDIATE_DIR_STRATEGY=SHORT from the environment and the command line')
-    # The SHORT strategy hashes object file names, which breaks ldgen and the
-    # linker fragments, so the build system pins the strategy to FULL.
-    default_idf_env['CMAKE_INTERMEDIATE_DIR_STRATEGY'] = 'SHORT'
-    idf_py('-DCMAKE_INTERMEDIATE_DIR_STRATEGY=SHORT', 'build')
-    build_dir = test_app_copy / 'build'
-    for project_build_dir in (build_dir, build_dir / 'bootloader'):
-        assert not (project_build_dir / '.o').exists(), f'SHORT object directory found in {project_build_dir}'
-    assert list(build_dir.rglob('build_test_app.c.obj')), 'Object file of the main component has no FULL name'
-
-
-@pytest.mark.buildv2_skip('Build system v2 does not pass EXTRA_CMAKE_ARGS to subprojects')
-def test_warn_uninitialized_passed_to_bootloader(
-    idf_py: IdfPyFunc, test_app_copy: Path, default_idf_env: EnvDict
-) -> None:
-    logging.info('WARN_UNINITIALIZED turns the uninitialized-variable warnings of the bootloader on and off')
-    # CMake 4.4 keeps -Wuninitialized in the subproject's cache, so the warnings
-    # are only turned off by passing -Wno-uninitialized.
-    if _cmake_version(default_idf_env) >= (4, 4):
-        enabled, disabled = ['-Wuninitialized'], ['-Wno-uninitialized']
-    else:
-        enabled, disabled = ['--warn-uninitialized'], []
-    options = {'-Wuninitialized', '-Wno-uninitialized', '--warn-uninitialized'}
-    cfgcmd = test_app_copy / 'build' / 'bootloader-prefix' / 'tmp' / 'bootloader-cfgcmd.txt'
-    for value, expected in (('1', enabled), ('0', disabled)):
-        idf_py(f'-DWARN_UNINITIALIZED={value}', 'reconfigure')
-        args = cfgcmd.read_text().strip().removeprefix("cmd='").removesuffix("'").split(';')
-        assert [arg for arg in args if arg in options] == expected, args
-
-
-@pytest.mark.buildv2_skip('Build system v2 does not expand requirements in script mode')
-def test_backslash_in_component_register_arguments(
-    idf_py: IdfPyFunc, test_app_copy: Path, default_idf_env: EnvDict
-) -> None:
-    if (4, 0) <= _cmake_version(default_idf_env) < (4, 4):
-        pytest.skip('CMake 4.0 to 4.3 cannot expand requirements of components with backslashes in their arguments')
-    logging.info('Backslashes in idf_component_register() arguments do not break the expansion of requirements')
-    replace_in_file(
-        test_app_copy / 'main' / 'CMakeLists.txt',
-        '# placeholder_inside_idf_component_register',
-        'EXCLUDE_SRCS "a\\\\b.c"',
-    )
-    # cmake_minimum_required() in the component resets the policies of the
-    # requirement-expansion script.
-    idf_py('create-component', '-C', 'components', 'foo')
-    (test_app_copy / 'components' / 'foo' / 'CMakeLists.txt').write_text(
-        'cmake_minimum_required(VERSION 3.22)\n'
-        'idf_component_register(SRCS "foo.c" EXCLUDE_SRCS "a\\\\b.c" INCLUDE_DIRS "include" REQUIRES esp_timer)\n'
-    )
-    idf_py('reconfigure')
-    data = json.loads((test_app_copy / 'build' / 'project_description.json').read_text())
-    assert 'esp_timer' in data['build_component_info']['foo']['reqs']

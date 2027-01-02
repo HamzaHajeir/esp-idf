@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2018-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2018-2024 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -139,41 +139,7 @@ static void pthread_delete(esp_pthread_t *pthread)
     free(pthread);
 }
 
-/* Delete the FreeRTOS task of a joinable pthread that has exited.
- *
- * After releasing s_threads_lock, pthread_exit() still has to reach vTaskSuspend(NULL), so the
- * task may still be running on another core. Deleting it at that point would let its own
- * vTaskSuspend(NULL) move it from the termination list to the suspended list, and the task would
- * never be freed. Suspend it from here first, then wait until it is no longer the current task on
- * any core before deleting it. eTaskGetState() cannot reliably detect this condition on SMP. */
-static void pthread_delete_exited_task(TaskHandle_t handle)
-{
-    vTaskSuspend(handle);
-
-    for (;;) {
-        BaseType_t task_still_on_core = pdFALSE;
-
-        for (BaseType_t core_id = 0; core_id < configNUMBER_OF_CORES; core_id++) {
-            if (xTaskGetCurrentTaskHandleForCore(core_id) == handle) {
-                task_still_on_core = pdTRUE;
-                break;
-            }
-        }
-
-        if (task_still_on_core == pdFALSE) {
-            break;
-        }
-
-        taskYIELD();
-    }
-
-    /* clean up thread local storage before task deletion */
-    pthread_internal_local_storage_destructor_callback(handle);
-    vTaskDelete(handle);
-}
-
 /* Call this function to configure pthread stacks in Pthreads */
-ESP_COMPILER_DIAGNOSTIC_PUSH_IGNORE("-Wanalyzer-malloc-leak") // ignore leak of 'p'
 esp_err_t esp_pthread_set_cfg(const esp_pthread_cfg_t *cfg)
 {
     if (cfg == NULL) {
@@ -201,6 +167,7 @@ esp_err_t esp_pthread_set_cfg(const esp_pthread_cfg_t *cfg)
 
     /* If a value is already set, update that value */
     esp_pthread_cfg_t *p = pthread_getspecific(s_pthread_cfg_key);
+    ESP_COMPILER_DIAGNOSTIC_PUSH_IGNORE("-Wanalyzer-malloc-leak") // ignore leak of 'p'
     if (!p) {
         p = malloc(sizeof(esp_pthread_cfg_t));
         if (!p) {
@@ -212,8 +179,8 @@ esp_err_t esp_pthread_set_cfg(const esp_pthread_cfg_t *cfg)
     pthread_setspecific(s_pthread_cfg_key, p);
 
     return ESP_OK;
+    ESP_COMPILER_DIAGNOSTIC_POP("-Wanalyzer-malloc-leak")
 }
-ESP_COMPILER_DIAGNOSTIC_POP("-Wanalyzer-malloc-leak")
 
 esp_err_t esp_pthread_get_cfg(esp_pthread_cfg_t *p)
 {
@@ -497,19 +464,15 @@ int pthread_join(pthread_t thread, void **retval)
 
     if (ret == 0) {
         if (wait) {
-            for (;;) {
-                xTaskNotifyWait(0, 0, NULL, portMAX_DELAY);
-                _lock_acquire(&s_threads_lock);
-                if (pthread->state == PTHREAD_TASK_STATE_EXIT) {
-                    break;
-                }
-                _lock_release(&s_threads_lock);
-            }
+            xTaskNotifyWait(0, 0, NULL, portMAX_DELAY);
+            _lock_acquire(&s_threads_lock);
             child_task_retval = pthread->retval;
             pthread_delete(pthread);
             _lock_release(&s_threads_lock);
         }
-        pthread_delete_exited_task(handle);
+        /* clean up thread local storage before task deletion */
+        pthread_internal_local_storage_destructor_callback(handle);
+        vTaskDelete(handle);
     }
 
     if (retval) {
@@ -524,7 +487,6 @@ int pthread_detach(pthread_t thread)
 {
     esp_pthread_t *pthread = (esp_pthread_t *)thread;
     int ret = 0;
-    bool delete_task = false;
 
     _lock_acquire(&s_threads_lock);
 
@@ -543,12 +505,11 @@ int pthread_detach(pthread_t thread)
     } else {
         // pthread already stopped
         pthread_delete(pthread);
-        delete_task = true;
+        /* clean up thread local storage before task deletion */
+        pthread_internal_local_storage_destructor_callback(handle);
+        vTaskDelete(handle);
     }
     _lock_release(&s_threads_lock);
-    if (delete_task) {
-        pthread_delete_exited_task(handle);
-    }
     ESP_LOGV(TAG, "%s %p EXIT %d", __FUNCTION__, pthread, ret);
     return ret;
 }
@@ -575,21 +536,21 @@ void pthread_exit(void *value_ptr)
     } else {
         // Set return value
         pthread->retval = value_ptr;
-        // Publish completion under the same lock checked by pthread_join.
-        pthread->state = PTHREAD_TASK_STATE_EXIT;
+        // Remove from list, it indicates that task has exited
         if (pthread->join_task) {
             // notify join
             xTaskNotify(pthread->join_task, 0, eNoAction);
+        } else {
+            pthread->state = PTHREAD_TASK_STATE_EXIT;
         }
     }
 
     ESP_LOGD(TAG, "Task stk_wm = %d", (int)uxTaskGetStackHighWaterMark(NULL));
 
     _lock_release(&s_threads_lock);
-    // note: if this thread is joinable then after giving back s_threads_lock
-    // this task could be suspended and deleted at any time (see
-    // pthread_delete_exited_task()), so don't take another lock or do anything
-    // that might lock (such as printing to stdout)
+    // note: if this thread is joinable then after giving back s_threads_mux
+    // this task could be deleted at any time, so don't take another lock or
+    // do anything that might lock (such as printing to stdout)
 
     if (detached) {
         vTaskDelete(NULL);
@@ -797,13 +758,8 @@ int pthread_mutex_timedlock(pthread_mutex_t *mutex, const struct timespec *timeo
 
     struct timespec currtime;
     clock_gettime(CLOCK_REALTIME, &currtime);
-    /* POSIX requires a free mutex to be taken even when the deadline has passed */
-    TickType_t tmo = 0;
-    if ((timeout->tv_sec > currtime.tv_sec) ||
-            ((timeout->tv_sec == currtime.tv_sec) && (timeout->tv_nsec > currtime.tv_nsec))) {
-        tmo = ((timeout->tv_sec - currtime.tv_sec) * 1000 +
-               (timeout->tv_nsec - currtime.tv_nsec) / 1000000) / portTICK_PERIOD_MS;
-    }
+    TickType_t tmo = ((timeout->tv_sec - currtime.tv_sec) * 1000 +
+                      (timeout->tv_nsec - currtime.tv_nsec) / 1000000) / portTICK_PERIOD_MS;
 
     res = pthread_mutex_lock_internal((esp_pthread_mutex_t *)*mutex, tmo);
     if (res == EBUSY) {

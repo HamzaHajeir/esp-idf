@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2024-2025 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -10,7 +10,6 @@
 #include "esp_private/vectors_const.h"
 
 #include "riscv/csr.h"
-#include "riscv/csr_clic.h"
 #include "riscv/encoding.h"
 #include "riscv/rvruntime-frames.h"
 #include "soc/tee_reg.h"
@@ -20,7 +19,6 @@
 
 void panic_print_backtrace(const void *f, int depth)
 {
-#if !CONFIG_SECURE_TEE_LOG_LEVEL_NONE
     // Basic backtrace
     tee_panic_print("\r\nStack memory\r\n");
     uint32_t sp = (uint32_t)((RvExcFrame *)f)->sp;
@@ -32,18 +30,10 @@ void panic_print_backtrace(const void *f, int depth)
             tee_panic_print("0x%08x%s", spp[y], y == per_line - 1 ? "\r\n" : " ");
         }
     }
-#endif
 }
 
 void panic_print_registers(const void *f, int core)
 {
-#if CONFIG_SECURE_TEE_LOG_LEVEL_NONE
-    /* NOTE: Logs disabled - skip the GPRs and CSRs that may hold TEE data */
-    __attribute__((unused)) const RvExcFrame *frame = (const RvExcFrame *)f;
-    tee_panic_print("\nCore %d register dump:\r\n", frame->mhartid);
-    tee_panic_print("MEPC    : 0x%08x  RA      : 0x%08x  SP      : 0x%08x\r\n", frame->mepc, frame->ra, frame->sp);
-    tee_panic_print("MSTATUS : 0x%08x  MCAUSE  : 0x%08x  MTVAL   : 0x%08x\r\n", frame->mstatus, frame->mcause, frame->mtval);
-#else
     __attribute__((unused)) uint32_t *regs = (uint32_t *)f;
 
     // only print ABI name
@@ -84,12 +74,12 @@ void panic_print_registers(const void *f, int core)
         { "UIP       ", RV_READ_CSR(uip)      },
 #endif
 #if SOC_INT_CLIC_SUPPORTED
-        { "USCRATCH  ", RV_READ_CSR(uscratch)          },
-        { "MEXSTATUS ", RV_READ_CSR(CSR_ESP_MEXSTATUS) },
-        { "MINTSTATUS", RV_READ_CSR(CSR_MINTSTATUS)    },
-        { "MINTTHRESH", RV_READ_CSR(CSR_MINTTHRESH)    },
-        { "UINTSTATUS", RV_READ_CSR(CSR_UINTSTATUS)    },
-        { "UINTTHRESH", RV_READ_CSR(CSR_UINTTHRESH)    },
+        { "USCRATCH  ", RV_READ_CSR(0x040)  },
+        { "MEXSTATUS ", RV_READ_CSR(0x7E1)  },
+        { "MINTSTATUS", RV_READ_CSR(0xFB1)  },
+        { "MINTTHRESH", RV_READ_CSR(0x347)  },
+        { "UINTSTATUS", RV_READ_CSR(0xCB1)  },
+        { "UINTTHRESH", RV_READ_CSR(0x047)  },
 #endif
     };
 
@@ -102,7 +92,6 @@ void panic_print_registers(const void *f, int core)
         }
     }
 #endif
-#endif /* CONFIG_SECURE_TEE_LOG_LEVEL_NONE */
 }
 
 void panic_print_rsn(const void *f, int core, const char *rsn)

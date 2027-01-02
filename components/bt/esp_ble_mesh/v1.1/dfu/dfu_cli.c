@@ -1,6 +1,6 @@
 /*
  * SPDX-FileCopyrightText: 2020 Nordic Semiconductor ASA
- * SPDX-FileContributor: 2025-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileContributor: 2025 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -47,13 +47,6 @@ enum req {
 };
 
 enum {
-    REQ_FLAG_BUSY = BIT(0),
-    REQ_FLAG_TIMEOUT_PEND = BIT(1),
-    REQ_FLAG_FREE_PEND = BIT(2),
-    REQ_FLAG_CLEAR_IMG_CB = BIT(3),
-};
-
-enum {
     FLAG_FAILED = BIT(0),
     FLAG_CANCELLED = BIT(1),
     FLAG_SKIP_CAPS_GET = BIT(2),
@@ -61,6 +54,7 @@ enum {
     FLAG_COMPLETED = BIT(4),
 };
 
+static void bt_mesh_dfu_cli_rm_req_from_list(bt_mesh_dfu_cli_req_t *req);
 static int req_free(bt_mesh_dfu_cli_req_t *req);
 
 static int32_t dfu_cli_timeout = (10 * MSEC_PER_SEC);
@@ -70,91 +64,10 @@ static struct {
     sys_slist_t list;
 } dfu_req_list;
 
-static struct bt_mesh_blob_cli_inputs cur_targets = {0};
-
-/**
- * inputs list must point to a list of bt_mesh_dfu_target nodes.
- * That was required by dfu api
- */
-void dfu_targets_free(void)
-{
-    sys_snode_t *n, *sn;
-    struct bt_mesh_dfu_target *target;
-    struct bt_mesh_blob_cli_inputs *inputs = &cur_targets;
-
-    if (cur_targets.targets.head == NULL) {
-        return;
-    }
-
-    SYS_SLIST_FOR_EACH_NODE_SAFE(&inputs->targets, n, sn) {
-        target = (struct bt_mesh_dfu_target *)n;
-        if (target->blob.pull) {
-            bt_mesh_free(target->blob.pull);
-        }
-        bt_mesh_free(target);
-    }
-
-    inputs->app_idx = 0;
-    inputs->group = 0;
-    inputs->ttl = 0;
-    inputs->timeout_base = 0;
-
-    sys_slist_init(&inputs->targets);
-}
-
-struct bt_mesh_blob_cli_inputs *dfu_targets_alloc(struct bt_mesh_blob_cli_inputs *src)
-{
-    sys_snode_t *node;
-    struct bt_mesh_dfu_target *target_src = NULL;
-    struct bt_mesh_dfu_target *target_dst = NULL;
-    struct bt_mesh_blob_cli_inputs *dst = &cur_targets;
-
-    if (cur_targets.targets.head != NULL ||
-        cur_targets.targets.tail != NULL) {
-        BT_WARN("DFU targets busy");
-        return NULL;
-    }
-
-    dst->app_idx = src->app_idx;
-    dst->group = src->group;
-    dst->ttl = src->ttl;
-    dst->timeout_base = src->timeout_base;
-
-    sys_slist_init(&dst->targets);
-
-    SYS_SLIST_FOR_EACH_NODE(&src->targets, node) {
-        target_src = (struct bt_mesh_dfu_target *)node;
-        target_dst = bt_mesh_calloc(sizeof(struct bt_mesh_dfu_target));
-        if (!target_dst) {
-            dfu_targets_free();
-            return NULL;
-        }
-        memcpy(target_dst, target_src, sizeof(struct bt_mesh_dfu_target));
-        if (target_dst->blob.pull) {
-            target_dst->blob.pull = bt_mesh_calloc(sizeof(struct bt_mesh_blob_target_pull));
-            if (!target_dst->blob.pull) {
-                dfu_targets_free();
-                return NULL;
-            }
-            memcpy(target_dst->blob.pull, target_src->blob.pull, sizeof(struct bt_mesh_blob_target_pull));
-        } else {
-            target_dst->blob.pull = NULL;
-        }
-        target_dst->blob.n.next = NULL;
-        sys_slist_append(&dst->targets, &target_dst->blob.n);
-    }
-
-    return dst;
-}
-
 static struct bt_mesh_dfu_target *target_get(struct bt_mesh_dfu_cli *cli,
                                              uint16_t addr)
 {
     struct bt_mesh_dfu_target *target;
-
-    if (!cli || !cli->blob.inputs) {
-        return NULL;
-    }
 
     TARGETS_FOR_EACH(cli, target) {
         if (addr == target->blob.addr) {
@@ -178,15 +91,7 @@ static void req_timeout_handler(struct k_work *work)
     timer = CONTAINER_OF(work, struct k_delayed_work, work);
 
     if (timer && !k_delayed_work_free(timer)) {
-        uint32_t opcode;
-        struct bt_mesh_model *mod;
-
         req = CONTAINER_OF(work, bt_mesh_dfu_cli_req_t, timer.work);
-        if (req->flags & REQ_FLAG_BUSY) {
-            req->flags |= REQ_FLAG_TIMEOUT_PEND;
-            bt_mesh_r_mutex_unlock(&dfu_req_list.op_lock);
-            return;
-        }
         memcpy(&ctx, &req->ctx, sizeof(struct bt_mesh_msg_ctx));
         if (req->type == REQ_NONE) {
             assert(0);
@@ -195,21 +100,15 @@ static void req_timeout_handler(struct k_work *work)
             assert(0);
         }
 
-        opcode = req->opcode;
-        mod = req->dfu_cli->mod;
-        sys_slist_find_and_remove(&dfu_req_list.list, &req->node);
-        bt_mesh_r_mutex_unlock(&dfu_req_list.op_lock);
-
-        bt_mesh_dfu_client_cb_evt_to_btc(opcode, BTC_BLE_MESH_EVT_DFU_CLIENT_TIMEOUT,
-                                         mod, &ctx, NULL, 0);
-        /* Timer has already been freed */
-        if (req->params) {
-            bt_mesh_free(req->params);
-        }
-        bt_mesh_free(req);
-        return;
+        bt_mesh_dfu_client_cb_evt_to_btc(req->opcode, BTC_BLE_MESH_EVT_DFU_CLIENT_TIMEOUT,
+                                         req->dfu_cli->mod, &ctx, NULL, 0);
     }
 
+    bt_mesh_dfu_cli_rm_req_from_list(req);
+    if (req->params) {
+        bt_mesh_free(req->params);
+    }
+    req_free(req);
     bt_mesh_r_mutex_unlock(&dfu_req_list.op_lock);
 }
 
@@ -217,7 +116,7 @@ static bt_mesh_dfu_cli_req_t* req_alloc(void)
 {
     bt_mesh_dfu_cli_req_t *req = bt_mesh_calloc(sizeof(bt_mesh_dfu_cli_req_t));
     if (!req) {
-        BT_ERR("device firmware client alloc failed");
+        BT_ERR("device firmware client allocl failed");
         return NULL;
     }
 
@@ -234,26 +133,9 @@ static int req_free(bt_mesh_dfu_cli_req_t *req)
         return -EINVAL;
     }
 
-    if (req->params) {
-        bt_mesh_free(req->params);
-    }
     k_delayed_work_free(&req->timer);
     bt_mesh_free(req);
     return 0;
-}
-
-static void req_detach_locked(bt_mesh_dfu_cli_req_t *req)
-{
-    sys_slist_find_and_remove(&dfu_req_list.list, &req->node);
-    k_delayed_work_free(&req->timer);
-}
-
-static void req_free_detached(bt_mesh_dfu_cli_req_t *req)
-{
-    if (req->params) {
-        bt_mesh_free(req->params);
-    }
-    bt_mesh_free(req);
 }
 
 static int is_valid_req(bt_mesh_dfu_cli_req_t *req)
@@ -285,7 +167,22 @@ static void bt_mesh_dfu_cli_add_req_to_list(bt_mesh_dfu_cli_req_t *req)
     bt_mesh_r_mutex_unlock(&dfu_req_list.op_lock);
 }
 
-static bt_mesh_dfu_cli_req_t *bt_mesh_dfu_req_find_by_addr_locked(uint16_t addr)
+static void bt_mesh_dfu_cli_rm_req_from_list(bt_mesh_dfu_cli_req_t *req)
+{
+    if (!is_valid_req(req)) {
+        return;
+    }
+
+    bt_mesh_r_mutex_lock(&dfu_req_list.op_lock);
+
+    sys_slist_find_and_remove(&dfu_req_list.list, &req->node);
+
+    bt_mesh_r_mutex_unlock(&dfu_req_list.op_lock);
+
+    k_delayed_work_cancel(&req->timer);
+}
+
+static bt_mesh_dfu_cli_req_t* bt_mesh_dfu_req_find_by_addr(uint16_t addr)
 {
     bt_mesh_dfu_cli_req_t *req = NULL;
     sys_snode_t *peek = NULL;
@@ -294,28 +191,18 @@ static bt_mesh_dfu_cli_req_t *bt_mesh_dfu_req_find_by_addr_locked(uint16_t addr)
         return NULL;
     }
 
+    bt_mesh_r_mutex_lock(&dfu_req_list.op_lock);
+
     SYS_SLIST_FOR_EACH_NODE(&dfu_req_list.list, peek) {
-        req = (bt_mesh_dfu_cli_req_t *)peek;
+        req = (bt_mesh_dfu_cli_req_t*)peek;
         if (req->ctx.addr == addr) {
+            bt_mesh_r_mutex_unlock(&dfu_req_list.op_lock);
             return req;
         }
     }
 
-    return NULL;
-}
-
-static bt_mesh_dfu_cli_req_t *bt_mesh_dfu_req_find_by_addr(uint16_t addr)
-{
-    bt_mesh_dfu_cli_req_t *req = NULL;
-
-    if (addr == BLE_MESH_ADDR_UNASSIGNED) {
-        return NULL;
-    }
-
-    bt_mesh_r_mutex_lock(&dfu_req_list.op_lock);
-    req = bt_mesh_dfu_req_find_by_addr_locked(addr);
     bt_mesh_r_mutex_unlock(&dfu_req_list.op_lock);
-    return req;
+    return NULL;
 }
 
 static void bt_mesh_dfu_req_list_free(void)
@@ -327,13 +214,13 @@ static void bt_mesh_dfu_req_list_free(void)
     bt_mesh_r_mutex_lock(&dfu_req_list.op_lock);
 
     SYS_SLIST_FOR_EACH_NODE_SAFE(&dfu_req_list.list, peek, nxt) {
-        req = (bt_mesh_dfu_cli_req_t *)peek;
-        if (req->flags & REQ_FLAG_BUSY) {
-            req->flags |= REQ_FLAG_FREE_PEND;
-            continue;
+        req = (bt_mesh_dfu_cli_req_t*)peek;
+        if (req->params) {
+            bt_mesh_free(req->params);
         }
-        req_detach_locked(req);
-        req_free_detached(req);
+        bt_mesh_dfu_cli_rm_req_from_list(req);
+        k_delayed_work_cancel(&req->timer);
+        req_free(req);
     }
 
     bt_mesh_r_mutex_unlock(&dfu_req_list.op_lock);
@@ -390,8 +277,6 @@ static void dfu_failed(struct bt_mesh_dfu_cli *cli,
     if (cli->cb && cli->cb->ended) {
         cli->cb->ended(cli, reason);
     }
-
-    dfu_targets_free();
 }
 
 static int req_setup(struct bt_mesh_dfu_cli *cli, enum req type,
@@ -456,21 +341,8 @@ static void blob_caps(struct bt_mesh_blob_cli *b,
     }
 
     cli->xfer.blob.block_size_log = caps->max_block_size_log;
-#if CONFIG_BLE_MESH_LONG_PACKET
-    if (cli->xfer.blob.chunk_enh_params.long_pkt_cfg_used) {
-        cli->xfer.blob.chunk_size = MIN(caps->max_chunk_size, BLOB_TX_CHUNK_SIZE);
-    } else {
-#if CONFIG_BLE_MESH_ALIGN_CHUNK_SIZE_TO_MAX_SEGMENT || \
-        CONFIG_BLE_MESH_TX_BLOB_CHUNK_SIZE > BLOB_CHUNK_SIZE_MAX(BLE_MESH_EXT_TX_SDU_MAX)
-        cli->xfer.blob.chunk_size = MIN(caps->max_chunk_size, BLOB_CHUNK_SIZE_MAX(BLE_MESH_TX_SDU_MAX));
-#else
-        cli->xfer.blob.chunk_size = MIN(caps->max_chunk_size,
-                                        CONFIG_BLE_MESH_TX_BLOB_CHUNK_SIZE);
-#endif
-    }
-#else
     cli->xfer.blob.chunk_size = caps->max_chunk_size;
-#endif
+
     /* If mode is not already set and server reported it supports all modes
      * default to PUSH, otherwise set value reported by server. If mode
      * was set and server supports all modes, keep old value; set
@@ -533,16 +405,10 @@ static void blob_end(struct bt_mesh_blob_cli *b,
     bt_mesh_dfu_cli_req_t *req = NULL;
 
     if (b->tx.target) {
-        bt_mesh_r_mutex_lock(&dfu_req_list.op_lock);
-        req = bt_mesh_dfu_req_find_by_addr_locked(b->tx.target->addr);
+        req = bt_mesh_dfu_req_find_by_addr(b->tx.target->addr);
         if (req) {
-            if (req->flags & REQ_FLAG_BUSY) {
-                req->flags |= REQ_FLAG_CLEAR_IMG_CB;
-            } else {
-                req->img_cb = NULL;
-            }
+            req->img_cb = NULL;
         }
-        bt_mesh_r_mutex_unlock(&dfu_req_list.op_lock);
     }
 
     if (success) {
@@ -750,6 +616,7 @@ static void skip_targets_from_broadcast(struct bt_mesh_dfu_cli *cli, bool skip)
         if (bt_mesh_has_addr(target->blob.addr) ||
                 target->phase == BLE_MESH_DFU_PHASE_VERIFY) {
             target->blob.skip = skip;
+            break;
         }
     }
 }
@@ -759,7 +626,7 @@ static bool transfer_skip(struct bt_mesh_dfu_cli *cli)
     struct bt_mesh_dfu_target *target;
 
     TARGETS_FOR_EACH(cli, target) {
-        if (!bt_mesh_has_addr(target->blob.addr) && !target->blob.skip) {
+        if (!bt_mesh_has_addr(target->blob.addr) || !target->blob.skip) {
             return false;
         }
     }
@@ -924,10 +791,7 @@ static void confirmed(struct bt_mesh_blob_cli *b)
     struct bt_mesh_dfu_target *target;
     bool success = false;
 
-    if (cli->req) {
-        cli->req->img_cb = NULL;
-        cli->req = NULL;
-    }
+    cli->req->img_cb = NULL;
 
     TARGETS_FOR_EACH(cli, target) {
         if (target->status != BLE_MESH_DFU_SUCCESS) {
@@ -962,7 +826,6 @@ static void confirmed(struct bt_mesh_blob_cli *b)
         if (cli->cb && cli->cb->confirmed) {
             cli->cb->confirmed(cli);
         }
-        dfu_targets_free();
     } else {
         dfu_failed(cli, BLE_MESH_DFU_ERR_INTERNAL);
     }
@@ -1009,8 +872,7 @@ static int handle_status(const struct bt_mesh_model *mod, struct bt_mesh_msg_ctx
     status = byte & BIT_MASK(3);
     phase = byte >> 5;
 
-    bt_mesh_r_mutex_lock(&dfu_req_list.op_lock);
-    req = bt_mesh_dfu_req_find_by_addr_locked(ctx->addr);
+    req = bt_mesh_dfu_req_find_by_addr(ctx->addr);
 
     // The req will be NULL if the target is a group address.
     if (req && req->type == REQ_STATUS) {
@@ -1025,35 +887,24 @@ static int handle_status(const struct bt_mesh_model *mod, struct bt_mesh_msg_ctx
                 rsp->timeout_base = net_buf_simple_pull_le16(buf);
                 rsp->blob_id = net_buf_simple_pull_le64(buf);
                 rsp->img_idx = net_buf_simple_pull_u8(buf);
-            } else if (buf->len == 0) {
-                rsp->ttl = 0U;
-                rsp->effect = BLE_MESH_DFU_EFFECT_NONE;
-                rsp->timeout_base = 0U;
-                rsp->blob_id = 0U;
-                rsp->img_idx = 0U;
-            } else {
-                bt_mesh_r_mutex_unlock(&dfu_req_list.op_lock);
+            } else if (buf->len) {
                 return -EINVAL;
             }
 
+            rsp->ttl = 0U;
+            rsp->effect = BLE_MESH_DFU_EFFECT_NONE;
+            rsp->timeout_base = 0U;
+            rsp->blob_id = 0U;
+            rsp->img_idx = 0U;
         }
-        {
-            uint32_t opcode = req->opcode;
-            struct bt_mesh_model *model = req->dfu_cli->mod;
-            struct bt_mesh_msg_ctx req_ctx;
-            void *params = req->params;
-
-            memcpy(&req_ctx, &req->ctx, sizeof(req_ctx));
-            req_detach_locked(req);
-            bt_mesh_r_mutex_unlock(&dfu_req_list.op_lock);
-            bt_mesh_dfu_client_cb_evt_to_btc(opcode, BTC_BLE_MESH_EVT_DFU_CLIENT_RECV_GET_RSP,
-                                             model, &req_ctx, params,
-                                             sizeof(struct bt_mesh_dfu_target_status));
-            req_free_detached(req);
-        }
-        return 0;
+        bt_mesh_dfu_client_cb_evt_to_btc(req->opcode, BTC_BLE_MESH_EVT_DFU_CLIENT_RECV_GET_RSP,
+                                         req->dfu_cli->mod, &req->ctx, req->params,
+                                         sizeof(struct bt_mesh_dfu_target_status));
+        bt_mesh_free(req->params);
+        bt_mesh_dfu_cli_rm_req_from_list(req);
+        k_delayed_work_cancel(&req->timer);
+        req_free(req);
     }
-    bt_mesh_r_mutex_unlock(&dfu_req_list.op_lock);
 
     if (cli->op != BLE_MESH_DFU_OP_UPDATE_STATUS) {
         return 0;
@@ -1114,17 +965,6 @@ static int handle_status(const struct bt_mesh_model *mod, struct bt_mesh_msg_ctx
         if (phase != BLE_MESH_DFU_PHASE_APPLYING &&
                 (target->effect == BLE_MESH_DFU_EFFECT_UNPROV ||
                  phase != BLE_MESH_DFU_PHASE_IDLE)) {
-            /**
-             * If user quickly enter the APPLY state from REFRESH,
-             * protocol may receive the last round of REFRESH info
-             * packets from the network. Therefore, in order to avoid
-             * misjudgment, the previous round of data packets are
-             * ignored here.
-            */
-            if (phase == BLE_MESH_DFU_PHASE_VERIFY_OK) {
-                BT_DBG("MaybeReceivedOutdatedMsg");
-                return 0;
-            }
             BT_WARN("Target 0x%04x in phase %u after apply",
                     target->blob.addr, phase);
             target_failed(cli, target, BLE_MESH_DFU_ERR_WRONG_PHASE);
@@ -1164,16 +1004,8 @@ static int handle_info_status(const struct bt_mesh_model *mod, struct bt_mesh_ms
     enum bt_mesh_dfu_iter it = BLE_MESH_DFU_ITER_CONTINUE;
     uint8_t img_cnt, idx;
 
-    bt_mesh_r_mutex_lock(&dfu_req_list.op_lock);
-    req = bt_mesh_dfu_req_find_by_addr_locked(ctx->addr);
+    req = bt_mesh_dfu_req_find_by_addr(ctx->addr);
     if (!req) {
-        bt_mesh_r_mutex_unlock(&dfu_req_list.op_lock);
-        return 0;
-    }
-
-    if (req->flags & REQ_FLAG_BUSY) {
-        /* Next page is requested only after the callback loop ends. */
-        bt_mesh_r_mutex_unlock(&dfu_req_list.op_lock);
         return 0;
     }
 
@@ -1184,7 +1016,6 @@ static int handle_info_status(const struct bt_mesh_model *mod, struct bt_mesh_ms
     if (!req->img_cb ||
             req->type != REQ_IMG) {
         BT_WARN("Unexpected info status from 0x%04x req %p type %d", ctx->addr, req, req->type);
-        bt_mesh_r_mutex_unlock(&dfu_req_list.op_lock);
         return 0;
     }
 
@@ -1196,7 +1027,6 @@ static int handle_info_status(const struct bt_mesh_model *mod, struct bt_mesh_ms
     idx = net_buf_simple_pull_u8(buf);
     if (idx >= img_cnt) {
         BT_WARN("Invalid idx %u", idx);
-        bt_mesh_r_mutex_unlock(&dfu_req_list.op_lock);
         return -ENOENT;
     }
 
@@ -1206,13 +1036,10 @@ static int handle_info_status(const struct bt_mesh_model *mod, struct bt_mesh_ms
         char uri_buf[CONFIG_BLE_MESH_DFU_URI_MAXLEN + 1];
         struct bt_mesh_dfu_img img;
         size_t uri_len;
-        bt_mesh_dfu_img_cb_t img_cb;
-        void *cb_data;
 
         img.fwid_len = net_buf_simple_pull_u8(buf);
         if (buf->len < img.fwid_len + 1) {
             BT_WARN("Invalid format: fwid");
-            bt_mesh_r_mutex_unlock(&dfu_req_list.op_lock);
             return -EINVAL;
         }
 
@@ -1221,7 +1048,6 @@ static int handle_info_status(const struct bt_mesh_model *mod, struct bt_mesh_ms
         uri_len = net_buf_simple_pull_u8(buf);
         if (buf->len < uri_len) {
             BT_WARN("Invalid format: uri");
-            bt_mesh_r_mutex_unlock(&dfu_req_list.op_lock);
             return -EINVAL;
         }
 
@@ -1239,51 +1065,12 @@ static int handle_info_status(const struct bt_mesh_model *mod, struct bt_mesh_ms
             img.uri = NULL;
         }
 
-        img_cb = req->img_cb;
-        cb_data = req->params;
-        req->flags |= REQ_FLAG_BUSY;
-        bt_mesh_r_mutex_unlock(&dfu_req_list.op_lock);
-
-        it = img_cb(cli, ctx, idx, img_cnt, &img, cb_data);
-
-        bt_mesh_r_mutex_lock(&dfu_req_list.op_lock);
-        req->flags &= ~REQ_FLAG_BUSY;
-
-        if (req->flags & REQ_FLAG_FREE_PEND) {
-            req->flags &= ~REQ_FLAG_FREE_PEND;
-            req_detach_locked(req);
-            bt_mesh_r_mutex_unlock(&dfu_req_list.op_lock);
-            req_free_detached(req);
-            return 0;
-        }
-
-        if (req->flags & REQ_FLAG_TIMEOUT_PEND) {
-            uint32_t opcode = req->opcode;
-            struct bt_mesh_model *req_mod = req->dfu_cli->mod;
-            struct bt_mesh_msg_ctx req_ctx;
-
-            req->flags &= ~REQ_FLAG_TIMEOUT_PEND;
-            memcpy(&req_ctx, &req->ctx, sizeof(req_ctx));
-            req_detach_locked(req);
-            bt_mesh_r_mutex_unlock(&dfu_req_list.op_lock);
-            bt_mesh_dfu_client_cb_evt_to_btc(opcode, BTC_BLE_MESH_EVT_DFU_CLIENT_TIMEOUT,
-                                             req_mod, &req_ctx, NULL, 0);
-            req_free_detached(req);
-            return 0;
-        }
-
-        if (req->flags & REQ_FLAG_CLEAR_IMG_CB) {
-            req->flags &= ~REQ_FLAG_CLEAR_IMG_CB;
-            req->img_cb = NULL;
-        }
-
+        it = req->img_cb(cli, ctx, idx, img_cnt, &img,
+                         req->params);
         if (it != BLE_MESH_DFU_ITER_CONTINUE) {
             if (req->type == REQ_IMG) {
-                req_detach_locked(req);
-                bt_mesh_r_mutex_unlock(&dfu_req_list.op_lock);
-                req_free_detached(req);
-            } else {
-                bt_mesh_r_mutex_unlock(&dfu_req_list.op_lock);
+                bt_mesh_dfu_cli_rm_req_from_list(req);
+                req_free(req);
             }
 
             return 0;
@@ -1293,65 +1080,24 @@ static int handle_info_status(const struct bt_mesh_model *mod, struct bt_mesh_ms
     }
 
     if (idx < req->img_cnt) {
-        uint8_t rem = req->img_cnt - idx;
-        bool is_req_img = (req->type == REQ_IMG);
-        ctx->send_ttl = req->ttl;
         BT_DBG("Fetching more images (%u/%u)", idx, req->img_cnt);
-        bt_mesh_r_mutex_unlock(&dfu_req_list.op_lock);
-        info_get(cli, ctx, idx, rem, is_req_img ? NULL : &send_cb);
+        ctx->send_ttl = req->ttl;
+        info_get(cli, ctx, idx, req->img_cnt - idx,
+                 (req->type == REQ_IMG) ? NULL : &send_cb);
         return 0;
     } else {
         if (req->img_cb) {
-            bt_mesh_dfu_img_cb_t img_cb = req->img_cb;
-            void *cb_data = req->params;
-
-            req->flags |= REQ_FLAG_BUSY;
-            bt_mesh_r_mutex_unlock(&dfu_req_list.op_lock);
-
             // used to notify cb function the image output finished
-            img_cb(cli, ctx, idx, img_cnt, NULL, cb_data);
-
-            bt_mesh_r_mutex_lock(&dfu_req_list.op_lock);
-            req->flags &= ~REQ_FLAG_BUSY;
-
-            if (req->flags & REQ_FLAG_FREE_PEND) {
-                req->flags &= ~REQ_FLAG_FREE_PEND;
-                req_detach_locked(req);
-                bt_mesh_r_mutex_unlock(&dfu_req_list.op_lock);
-                req_free_detached(req);
-                return 0;
-            }
-
-            if (req->flags & REQ_FLAG_TIMEOUT_PEND) {
-                uint32_t opcode = req->opcode;
-                struct bt_mesh_model *req_mod = req->dfu_cli->mod;
-                struct bt_mesh_msg_ctx req_ctx;
-
-                req->flags &= ~REQ_FLAG_TIMEOUT_PEND;
-                memcpy(&req_ctx, &req->ctx, sizeof(req_ctx));
-                req_detach_locked(req);
-                bt_mesh_r_mutex_unlock(&dfu_req_list.op_lock);
-                bt_mesh_dfu_client_cb_evt_to_btc(opcode, BTC_BLE_MESH_EVT_DFU_CLIENT_TIMEOUT,
-                                                 req_mod, &req_ctx, NULL, 0);
-                req_free_detached(req);
-                return 0;
-            }
-
-            req->flags &= ~REQ_FLAG_CLEAR_IMG_CB;
+            req->img_cb(cli, ctx, idx, img_cnt, NULL, NULL);
         }
     }
 
-    req_detach_locked(req);
-    bt_mesh_r_mutex_unlock(&dfu_req_list.op_lock);
-    req_free_detached(req);
+    bt_mesh_dfu_cli_rm_req_from_list(req);
+    req_free(req);
     return 0;
 
 confirm_procedure:
     /* Confirm-procedure termination: */
-    req_detach_locked(req);
-    bt_mesh_r_mutex_unlock(&dfu_req_list.op_lock);
-    req_free_detached(req);
-
     target = target_get(cli, ctx->addr);
     if (target) {
         BT_WARN("Target 0x%04x failed to apply image: %s", ctx->addr,
@@ -1360,6 +1106,9 @@ confirm_procedure:
         target_failed(cli, target, BLE_MESH_DFU_ERR_INTERNAL);
         blob_cli_broadcast_rsp(&cli->blob, &target->blob);
     }
+
+    bt_mesh_dfu_cli_rm_req_from_list(req);
+    req_free(req);
 
     return 0;
 }
@@ -1374,10 +1123,8 @@ static int handle_metadata_status(const struct bt_mesh_model *mod, struct bt_mes
     hdr = net_buf_simple_pull_u8(buf);
     idx = net_buf_simple_pull_u8(buf);
 
-    bt_mesh_r_mutex_lock(&dfu_req_list.op_lock);
-    req = bt_mesh_dfu_req_find_by_addr_locked(ctx->addr);
+    req = bt_mesh_dfu_req_find_by_addr(ctx->addr);
     if (!req) {
-        bt_mesh_r_mutex_unlock(&dfu_req_list.op_lock);
         BT_WARN("Unexcept metadata status form 0x%04x", ctx->addr);
         return 0;
     }
@@ -1385,7 +1132,7 @@ static int handle_metadata_status(const struct bt_mesh_model *mod, struct bt_mes
     rsp = req->params;
 
     if (req->type != REQ_METADATA ||
-            !rsp || idx != rsp->idx) {
+            idx != rsp->idx) {
         BT_WARN("Unexpected metadata status from 0x%04x img %u",
                 ctx->addr, idx);
         if (req->type != REQ_METADATA) {
@@ -1394,27 +1141,19 @@ static int handle_metadata_status(const struct bt_mesh_model *mod, struct bt_mes
             BT_WARN("Expected 0x%04x img %u", req->ctx.addr, idx);
         }
 
-        bt_mesh_r_mutex_unlock(&dfu_req_list.op_lock);
         return 0;
     }
 
     rsp->status = hdr & BIT_MASK(3);
     rsp->effect = (hdr >> 3);
 
-    {
-        uint32_t opcode = req->opcode;
-        struct bt_mesh_model *model = req->dfu_cli->mod;
-        struct bt_mesh_msg_ctx req_ctx;
-        void *params = req->params;
+    bt_mesh_dfu_client_cb_evt_to_btc(req->opcode, BTC_BLE_MESH_EVT_DFU_CLIENT_RECV_GET_RSP,
+                                     req->dfu_cli->mod, &req->ctx, req->params,
+                                     sizeof(struct bt_mesh_dfu_metadata_status));
 
-        memcpy(&req_ctx, &req->ctx, sizeof(req_ctx));
-        req_detach_locked(req);
-        bt_mesh_r_mutex_unlock(&dfu_req_list.op_lock);
-        bt_mesh_dfu_client_cb_evt_to_btc(opcode, BTC_BLE_MESH_EVT_DFU_CLIENT_RECV_GET_RSP,
-                                         model, &req_ctx, params,
-                                         sizeof(struct bt_mesh_dfu_metadata_status));
-        req_free_detached(req);
-    }
+    bt_mesh_free(rsp);
+    bt_mesh_dfu_cli_rm_req_from_list(req);
+    req_free(req);
 
     return 0;
 }
@@ -1447,12 +1186,6 @@ static int dfu_cli_init(struct bt_mesh_model *mod)
 static void dfu_cli_reset(struct bt_mesh_model *mod)
 {
     struct bt_mesh_dfu_cli *cli = mod->user_data;
-
-    if (cli->xfer.state == STATE_IDLE) {
-        return;
-    }
-
-    dfu_targets_free();
 
     bt_mesh_dfu_req_list_free();
     cli->req = NULL;
@@ -1503,14 +1236,9 @@ int bt_mesh_dfu_cli_send(struct bt_mesh_dfu_cli *cli,
     cli->xfer.flags = 0U;
 
     if (xfer->blob_params) {
-        if (xfer->blob_params->block_size_log &&
-            xfer->blob_params->chunk_size) {
-            cli->xfer.flags |= FLAG_SKIP_CAPS_GET;
-            cli->xfer.blob.block_size_log = xfer->blob_params->block_size_log;
-            cli->xfer.blob.chunk_size = xfer->blob_params->chunk_size;
-        }
-        memcpy(&cli->xfer.blob.chunk_enh_params, &xfer->blob_params->chunk_enh_params,
-               sizeof(bt_mesh_msg_enh_params_t));
+        cli->xfer.flags |= FLAG_SKIP_CAPS_GET;
+        cli->xfer.blob.block_size_log = xfer->blob_params->block_size_log;
+        cli->xfer.blob.chunk_size = xfer->blob_params->chunk_size;
     }
 
     /* Phase will be set based on target status messages: */
@@ -1570,20 +1298,16 @@ int bt_mesh_dfu_cli_cancel(struct bt_mesh_dfu_cli *cli,
         cli->req = req;
         err = req_setup(cli, REQ_STATUS, BLE_MESH_DFU_OP_UPDATE_CANCEL, ctx, NULL);
         if (err) {
-            req_free(req);
-            cli->req = NULL;
             return err;
         }
-        /* bt_mesh_dfu_cli_add_req_to_list(req); */
+        bt_mesh_dfu_cli_add_req_to_list(req);
 
         BLE_MESH_MODEL_BUF_DEFINE(buf, BLE_MESH_DFU_OP_UPDATE_CANCEL, 0);
         bt_mesh_model_msg_init(&buf, BLE_MESH_DFU_OP_UPDATE_CANCEL);
 
         err = bt_mesh_model_send(cli->mod, ctx, &buf, NULL, NULL);
         if (err) {
-            /* cli->req->type = REQ_NONE; */
-            req_free(req);
-            cli->req = NULL;
+            cli->req->type = REQ_NONE;
             return err;
         }
 
@@ -1614,7 +1338,6 @@ int bt_mesh_dfu_cli_apply(struct bt_mesh_dfu_cli *cli)
 int bt_mesh_dfu_cli_confirm(struct bt_mesh_dfu_cli *cli)
 {
     bt_mesh_dfu_cli_req_t *req = NULL;
-    int err = 0;
 
     if (cli->xfer.state != STATE_APPLIED) {
         return -EBUSY;
@@ -1622,22 +1345,12 @@ int bt_mesh_dfu_cli_confirm(struct bt_mesh_dfu_cli *cli)
 
     req = req_alloc();
     if (!req) {
-        BT_ERR("alloc req failed");
+        BT_ERR("%s: alloc req failed", req);
         return -ENOMEM;
     }
 
     cli->req = req;
-    err = req_setup(cli, INTERNAL_REQ_IMG, BLE_MESH_DFU_OP_UPDATE_INFO_GET, NULL, NULL);
-    if (err) {
-        req_free(req);
-        cli->req = NULL;
-        return err;
-    }
-    if (!is_valid_req(req)) {
-        req_free(req);
-        cli->req = NULL;
-        return -EINVAL;
-    }
+    req_setup(cli, INTERNAL_REQ_IMG, BLE_MESH_DFU_OP_UPDATE_INFO_GET, NULL, NULL);
     bt_mesh_dfu_cli_add_req_to_list(req);
 
     cli->xfer.state = STATE_CONFIRM;
@@ -1648,8 +1361,7 @@ int bt_mesh_dfu_cli_confirm(struct bt_mesh_dfu_cli *cli)
 
 uint8_t bt_mesh_dfu_cli_progress(struct bt_mesh_dfu_cli *cli)
 {
-    if (cli->xfer.state == STATE_TRANSFER ||
-        cli->xfer.state == STATE_SUSPENDED) {
+    if (cli->xfer.state == STATE_TRANSFER) {
         return bt_mesh_blob_cli_xfer_progress_active_get(&cli->blob);
     }
 
@@ -1719,13 +1431,6 @@ int bt_mesh_dfu_cli_metadata_check(struct bt_mesh_dfu_cli *cli,
     int err;
     bt_mesh_dfu_cli_req_t *req = NULL;
 
-    if (metadata && (metadata->len > CONFIG_BLE_MESH_DFU_METADATA_MAXLEN ||
-                     (metadata->len > 0 && !metadata->data))) {
-        BT_ERR("Invalid metadata len %u (max %u)",
-               metadata->len, CONFIG_BLE_MESH_DFU_METADATA_MAXLEN);
-        return -EINVAL;
-    }
-
     struct bt_mesh_dfu_metadata_status *rsp = bt_mesh_calloc(sizeof(struct bt_mesh_dfu_metadata_status));
     if (!rsp) {
         BT_ERR("Alloc metadata status failed");
@@ -1733,15 +1438,11 @@ int bt_mesh_dfu_cli_metadata_check(struct bt_mesh_dfu_cli *cli,
     }
     req = req_alloc();
     if (!req) {
-        bt_mesh_free(rsp);
         return -ENOMEM;
     }
     cli->req = req;
     err = req_setup(cli, REQ_METADATA, BLE_MESH_DFU_OP_UPDATE_METADATA_CHECK, ctx, rsp);
     if (err) {
-        bt_mesh_free(rsp);
-        req_free(cli->req);
-        cli->req = NULL;
         return err;
     }
 
@@ -1759,10 +1460,7 @@ int bt_mesh_dfu_cli_metadata_check(struct bt_mesh_dfu_cli *cli,
 
     err = bt_mesh_model_send(cli->mod, ctx, &buf, NULL, NULL);
     if (err) {
-        /* cli->req->type = REQ_NONE; */
-        /* rsp will be freed in req_free() */
-        req_free(cli->req);
-        cli->req = NULL;
+        cli->req->type = REQ_NONE;
         return err;
     }
 
@@ -1783,15 +1481,11 @@ int bt_mesh_dfu_cli_status_get(struct bt_mesh_dfu_cli *cli,
 
     req = req_alloc();
     if (!req) {
-        bt_mesh_free(rsp);
         return -ENOMEM;
     }
     cli->req = req;
     err = req_setup(cli, REQ_STATUS, BLE_MESH_DFU_OP_UPDATE_GET, ctx, rsp);
     if (err) {
-        bt_mesh_free(rsp);
-        req_free(cli->req);
-        cli->req = NULL;
         return err;
     }
 
@@ -1800,10 +1494,7 @@ int bt_mesh_dfu_cli_status_get(struct bt_mesh_dfu_cli *cli,
 
     err = bt_mesh_model_send(cli->mod, ctx, &buf, NULL, NULL);
     if (err) {
-        /* cli->req->type = REQ_NONE; */
-        /* rsp will be freed in req_free() */
-        req_free(cli->req);
-        cli->req = NULL;
+        cli->req->type = REQ_NONE;
         return err;
     }
 

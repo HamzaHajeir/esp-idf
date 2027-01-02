@@ -183,7 +183,7 @@ The main function calls `ble_spp_uart_init`, which is responsible for initializi
 static void ble_spp_uart_init(void)
 {
     uart_config_t uart_config = {
-        .baud_rate = CONFIG_ESP_CONSOLE_UART_BAUDRATE,
+        .baud_rate = 115200,
         .data_bits = UART_DATA_8_BITS,
         .parity = UART_PARITY_DISABLE,
         .stop_bits = UART_STOP_BITS_1,
@@ -293,7 +293,7 @@ void ble_server_uart_task(void *pvParameters)
         //Waiting for UART event.
         if (xQueueReceive(spp_common_uart_queue, (void * )&event, (TickType_t)portMAX_DELAY))            {
             switch (event.type) {
-            //Event of UART receiving data
+            //Event of UART receving data
             case UART_DATA:
                 if (event.size) {
                     uint8_t *ntf;
@@ -488,19 +488,16 @@ This callback function `ble_svc_gatt_handler` is responsible for handling read a
 ## Custom service
 
 ```c
-static const ble_uuid16_t uuid_svc_spp = BLE_UUID16_INIT(BLE_SVC_SPP_UUID16);
-static const ble_uuid16_t uuid_chr_spp = BLE_UUID16_INIT(BLE_SVC_SPP_CHR_UUID16);
-
 /* Define new custom service */
 static const struct ble_gatt_svc_def new_ble_svc_gatt_defs[] = {
     {
         /*** Service: SPP */
         .type = BLE_GATT_SVC_TYPE_PRIMARY,
-        .uuid = &uuid_svc_spp.u,
-        .characteristics = (const struct ble_gatt_chr_def[])
+        .uuid = BLE_UUID16_DECLARE(BLE_SVC_SPP_UUID16),
+        .characteristics = (struct ble_gatt_chr_def[])
         { {
                 /* Support SPP service */
-                .uuid = &uuid_chr_spp.u,
+                .uuid = BLE_UUID16_DECLARE(BLE_SVC_SPP_CHR_UUID16),
                 .access_cb = ble_svc_gatt_handler,
                 .val_handle = &ble_spp_svc_gatt_read_val_handle,
                 .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_NOTIFY,

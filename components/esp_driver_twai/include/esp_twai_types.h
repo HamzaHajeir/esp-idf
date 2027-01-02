@@ -33,7 +33,6 @@ typedef struct {
     twai_frame_header_t header;     /**< message attribute/metadata, exclude data buffer*/
     uint8_t *buffer;                /**< buffer address for tx and rx message data*/
     size_t buffer_len;              /**< buffer length of provided data buffer pointer, in bytes.*/
-    uint8_t tx_queue_priority;      /**< Frame priority, range [0, 255], a frame with higher priority value will be picked first from the queue */
 } twai_frame_t;
 
 /**
@@ -60,8 +59,7 @@ typedef struct {
  */
 typedef struct {
     bool is_tx_success;                 /**< Indicate if frame send successful, refer `on_error` callback for fail reason if send failed */
-    const twai_frame_t *done_tx_frame;  /**< Frame that finished. The frame contents are unchanged */
-    uint64_t timestamp;                 /**< Timebase sample when the driver handles TX completion, in timestamp ticks; 0 when disabled. Distinct from `done_tx_frame->header.trigger_time` */
+    const twai_frame_t *done_tx_frame;  /**< Pointer to the frame that has been transmitted */
 } twai_tx_done_event_data_t;
 
 /**
@@ -76,7 +74,6 @@ typedef struct {
 typedef struct {
     twai_error_state_t old_sta;     /**< Previous error state */
     twai_error_state_t new_sta;     /**< New error state after the change */
-    uint64_t timestamp;             /**< Timebase sample when the driver handles the state change, in timestamp ticks; 0 when disabled */
 } twai_state_change_event_data_t;
 
 /**

@@ -5,25 +5,9 @@ if(${target} STREQUAL "linux")
 endif()
 
 idf_component_register(SRCS "esp_ota_ops.c"
-                             "ota_auto_confirm.c"
                     INCLUDE_DIRS "include"
-                    REQUIRES partition_table bootloader_support
-                             esp_app_format esp_bootloader_format esp_partition
-                    PRIV_REQUIRES esptool_py efuse spi_flash esp_image_verify)
-
-# mbedtls is an *optional* requirement: it is linked only when another component in
-# the build pulls it in. esp_image_verify (a priv_require above) always brings
-# mbedtls into app builds; this directive makes it available to esp_ota_ops at
-# link time without app_update forcing mbedtls in by itself.
-idf_component_optional_requires(PRIVATE mbedtls)
-
-if(CONFIG_BOOTLOADER_APP_ROLLBACK_CONFIRM_ON_STARTUP)
-    # ota_auto_confirm.c has no other externally referenced symbol, so force the linker to pull
-    # its static PRE_APP_MAIN event registration from the archive.
-    target_link_libraries(${COMPONENT_LIB} INTERFACE "-u esp_ota_auto_confirm_include")
-endif()
-
-idf_define_esp_err_codes(HEADERS include/esp_ota_ops.h)
+                    REQUIRES partition_table bootloader_support esp_app_format esp_bootloader_format esp_partition
+                    PRIV_REQUIRES esptool_py efuse spi_flash)
 
 if(NOT BOOTLOADER_BUILD)
     partition_table_get_partition_info(otadata_offset "--partition-type data --partition-subtype ota" "offset")
@@ -52,15 +36,12 @@ if(NOT BOOTLOADER_BUILD)
         set(otatool_py "${python}" "${COMPONENT_DIR}/otatool.py")
 
         set(esptool_args --esptool-args before=${CONFIG_ESPTOOLPY_BEFORE} after=${CONFIG_ESPTOOLPY_AFTER})
-        # Use the built binary partition table: unlike the CSV, it does not need the bootloader offsets
-        # and custom partition subtypes to be parsed
-        idf_build_get_property(partition_table_bin_path PARTITION_TABLE_BIN_PATH)
-        set(otatool_args --partition-table-file ${partition_table_bin_path})
+        set(otatool_args --partition-table-file ${PARTITION_CSV_PATH})
         list(APPEND otatool_args --partition-table-offset ${PARTITION_TABLE_OFFSET})
 
         idf_component_get_property(esptool_py_dir esptool_py COMPONENT_DIR)
 
-        add_custom_target(read-otadata
+        add_custom_target(read-otadata DEPENDS "${PARTITION_CSV_PATH}"
             COMMAND ${CMAKE_COMMAND}
             -D "IDF_PATH=${idf_path}"
             -D "SERIAL_TOOL=${otatool_py}"
@@ -71,10 +52,9 @@ if(NOT BOOTLOADER_BUILD)
             USES_TERMINAL
             VERBATIM
             )
-        add_dependencies(read-otadata partition_table_bin)
         add_deprecated_target_alias(read_otadata read-otadata)
 
-        add_custom_target(erase-otadata
+        add_custom_target(erase-otadata DEPENDS "${PARTITION_CSV_PATH}"
             COMMAND ${CMAKE_COMMAND}
             -D "IDF_PATH=${idf_path}"
             -D "SERIAL_TOOL=${otatool_py}"
@@ -85,7 +65,6 @@ if(NOT BOOTLOADER_BUILD)
             USES_TERMINAL
             VERBATIM
             )
-        add_dependencies(erase-otadata partition_table_bin)
         add_deprecated_target_alias(erase_otadata erase-otadata)
 
         idf_component_get_property(main_args esptool_py FLASH_ARGS)

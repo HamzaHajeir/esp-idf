@@ -4,35 +4,19 @@ examples/ethernet/basic:
   enable:
     - if: INCLUDE_DEFAULT == 1
   disable:
-    - if: IDF_TARGET not in ["esp32", "esp32p4", "esp32s31"]
-      temporary: true
-      reason: lack of runners
+    - if: IDF_TARGET not in ["esp32", "esp32p4"]
   depends_components:
     - esp_eth
     - esp_netif
     - lwip
     - esp_driver_gpio
 
-examples/ethernet/eth_802_1x:
-  enable:
-    - if: SOC_EMAC_SUPPORTED == 1
-      reason: CI builds the internal EMAC setup; ethernet_init also supports SPI Ethernet on other chips.
-  disable:
-    - if: CONFIG_NAME == "wifi_coexist" and SOC_WIFI_SUPPORTED != 1
-      reason: needs Wi-Fi
-  depends_components:
-    - esp_eth
-    - esp_eth_security
-    - esp_netif
-    - lwip
-    - wpa_supplicant
-
 examples/ethernet/iperf:
   disable:
     - if: IDF_TARGET in ["esp32h21", "esp32h4"]
       temporary: true
       reason: not supported yet # TODO: [ESP32H21] IDF-11581 [ESP32H4] IDF-12360
-    - if: IDF_TARGET not in ["esp32", "esp32p4", "esp32s31"]
+    - if: IDF_TARGET not in ["esp32", "esp32p4"]
       temporary: true
       reason: lack of runners
   depends_components:
@@ -43,6 +27,7 @@ examples/ethernet/iperf:
     - esp_driver_gpio
     - esp_driver_spi
     - cmd_system
+    - protocol_examples_common
 
 examples/ethernet/ptp:
   enable:
@@ -50,14 +35,3 @@ examples/ethernet/ptp:
   depends_components:
     - esp_eth
     - esp_netif
-
-examples/ethernet/sublayer:
-  enable:
-    - if: INCLUDE_DEFAULT == 1
-  disable:
-    - if: IDF_TARGET not in ["esp32", "esp32p4", "esp32s31"]
-  depends_components:
-    - esp_eth
-    - esp_netif
-    - lwip
-    - esp_driver_gpio

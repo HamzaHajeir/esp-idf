@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2024-2025 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -9,7 +9,6 @@
 #include <assert.h>
 
 #include "riscv/csr.h"
-#include "riscv/csr_clic.h"
 #include "riscv/interrupt.h"
 
 #include "hal/interrupt_clic_ll.h"
@@ -24,6 +23,12 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+#define MCOUNTEREN_CSR    0x306
+#define MTVT_CSR          0x307
+#define MINTSTATUS_CSR    0xFB1
+#define MINTTHRESH_CSR    0x347
+#define UINTTHRESH_CSR    0x047
 
 FORCE_INLINE_ATTR void rv_utils_tee_intr_global_enable(void)
 {
@@ -111,8 +116,8 @@ FORCE_INLINE_ATTR void rv_utils_tee_intr_set_threshold(int priority_threshold)
 {
     uint32_t adj_threshold = ((priority_threshold << (8 - NLBITS)) | 0x1f);
     REG_SET_FIELD(CLIC_INT_THRESH_REG, CLIC_CPU_INT_THRESH, adj_threshold);
-    RV_WRITE_CSR(CSR_MINTTHRESH, adj_threshold);
-    RV_WRITE_CSR(CSR_UINTTHRESH, adj_threshold);
+    RV_WRITE_CSR(MINTTHRESH_CSR, adj_threshold);
+    RV_WRITE_CSR(UINTTHRESH_CSR, adj_threshold);
 }
 
 FORCE_INLINE_ATTR void rv_utils_tee_intr_set_mode(int rv_int_num, int mode)

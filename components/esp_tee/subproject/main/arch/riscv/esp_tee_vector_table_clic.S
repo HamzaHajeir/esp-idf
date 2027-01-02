@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2023-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2023-2025 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -7,26 +7,21 @@
 #include "soc/soc.h"
 
 /* The system interrupts are not used for now, so trigger a panic every time one occurs. */
-#define _system_int_handler _tee_panic_intr_handler
+#define _system_int_handler _tee_panic_handler
 
 #define MEMPROT_ISR _tee_ns_intr_handler
 
 #if CONFIG_ESP_SYSTEM_HW_STACK_GUARD
-    #define ASTDBG_ISR _tee_panic_intr_handler
+    #define ASTDBG_ISR _tee_panic_handler
 #else
     #define ASTDBG_ISR _tee_ns_intr_handler
 #endif // CONFIG_ESP_SYSTEM_HW_STACK_GUARD
 
-    .section .exception_vectors_table.text, "ax"
+    .section .exception_vectors_table.text
 
     /* Prevent the compiler from generating 2-byte instruction in the vector tables */
     .option push
     .option norvc
-    /* The vector tables have a fixed layout, so keep linker relaxation from
-     * touching them: with relaxation enabled the assembler emits the .balign
-     * padding as R_RISCV_ALIGN-managed bytes, of which GNU ld may retain more
-     * than the exact amount, changing the table size between builds. */
-    .option norelax
 
     /**
      * Non-hardware vectored interrupt entry. MTVEC CSR points here.
@@ -101,8 +96,8 @@ _mtvt_table:
     .word _tee_ns_intr_handler      /* 37: Free interrupt number */
     .word _tee_ns_intr_handler      /* 38: Free interrupt number */
     .word _tee_ns_intr_handler      /* 39: Free interrupt number */
-    .word _tee_panic_intr_handler   /* 40: ETS_INT_WDT_INUM (+16) panic-interrupt (soc-level panic) */
-    .word _tee_panic_intr_handler   /* 41: ETS_CACHEERR_INUM (+16) panic-interrupt (soc-level panic) */
+    .word _tee_panic_handler        /* 40: ETS_INT_WDT_INUM (+16) panic-interrupt (soc-level panic) */
+    .word _tee_panic_handler        /* 41: ETS_CACHEERR_INUM (+16) panic-interrupt (soc-level panic) */
     .word MEMPROT_ISR               /* 42: ETS_MEMPROT_ERR_INUM (+16) handler (soc-level panic) */
     .word ASTDBG_ISR                /* 43: ETS_ASSIST_DEBUG_INUM (+16) handler (soc-level panic) */
     .word _tee_ns_intr_handler      /* 44: ETS_IPC_ISR_INUM (+16) handler*/

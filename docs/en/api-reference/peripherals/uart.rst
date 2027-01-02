@@ -16,7 +16,7 @@ Each UART controller is independently configurable with parameters such as baud 
 
 .. only:: SOC_UART_HAS_LP_UART
 
-    Additionally, the {IDF_TARGET_NAME} chip has one low-power (LP) UART controller. It is the cut-down version of regular UART. Usually, the LP UART controller only support basic UART functionality with a much smaller RAM size, and does not support IrDA or RS485 protocols. For a full list of difference between UART and LP UART, please refer to the **{IDF_TARGET_NAME} Technical Reference Manual** > **UART Controller (UART)** > **Features** [`PDF <{IDF_TARGET_TRM_EN_URL}#uart>`__].
+    Additionally, the {IDF_TARGET_NAME} chip has one low-power (LP) UART controller. It is the cut-down version of regular UART. Usually, the LP UART controller only support basic UART functionality with a much smaller RAM size, and does not support IrDA or RS485 protocols. For a full list of difference between UART and LP UART, please refer to the **{IDF_TARGET_NAME} Technical Reference Manual** > **UART Controller (UART)** > **Features** [`PDF <{IDF_TARGET_TRM_EN_URL}#uart>`__]).
 
 .. only:: SOC_UHCI_SUPPORTED
 
@@ -25,7 +25,7 @@ Each UART controller is independently configurable with parameters such as baud 
 
         uhci
 
-    The {IDF_TARGET_NAME} chip also supports using DMA with UART. For details, see :doc:`uhci`.
+    The {IDF_TARGET_NAME} chip also supports using DMA with UART. For details, see to :doc:`uhci`.
 
 Functional Overview
 -------------------
@@ -107,8 +107,6 @@ For more information on how to configure the hardware flow control options, plea
 
     Additionally, :cpp:member:`uart_config_t::allow_pd` can be set to enable the backup of the UART configuration registers before entering sleep and restore these registers after exiting sleep. This allows the UART to continue working properly after waking up even when the UART module power domain is entirely off during sleep. This option implies an balance between power consumption and memory usage. If the power consumption is not a concern, you can disable this option to save memory.
 
-If glitches may occur on the RX signal, :cpp:member:`uart_config_t::rx_glitch_filt_thresh` can be set to filter the glitches to ensure the correct data is received (note that this feature is not supported on ESP32 and ESP32-S2). The unit of the :cpp:member:`uart_config_t::rx_glitch_filt_thresh` is nanoseconds. The default value is 0, which means no filtering.
-
 Multiple Steps
 """"""""""""""
 
@@ -150,9 +148,6 @@ The same macro :c:macro:`UART_PIN_NO_CHANGE` should be specified for pins that w
   // Set UART pins(TX: IO4, RX: IO5, RTS: IO18, CTS: IO19, DTR: UNUSED, DSR: UNUSED)
   ESP_ERROR_CHECK(uart_set_pin({IDF_TARGET_UART_EXAMPLE_PORT}, 4, 5, 18, 19, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
 
-.. note::
-
-    The pin numbers above are only an example. On many development boards, the onboard USB-to-UART bridge is connected to the UART0 default TX/RX pins. If you need to communicate with a PC over other ports or pins, connect a separate USB-to-UART bridge to those pins.
 
 .. _uart-api-running-uart-communication:
 
@@ -215,12 +210,9 @@ Once the data is received by the UART and saved in the RX FIFO buffer, it needs 
     // Read data from UART.
     const uart_port_t uart_num = {IDF_TARGET_UART_EXAMPLE_PORT};
     uint8_t data[128];
-    size_t length = 0;
-    ESP_ERROR_CHECK(uart_get_buffered_data_len(uart_num, &length));
-    if (length > sizeof(data)) {
-        length = sizeof(data);
-    }
-    int bytes_read = uart_read_bytes(uart_num, data, length, 100);
+    int length = 0;
+    ESP_ERROR_CHECK(uart_get_buffered_data_len(uart_num, (size_t*)&length));
+    length = uart_read_bytes(uart_num, data, length, 100);
 
 If the data in the RX FIFO buffer is no longer needed, you can clear the buffer by calling :cpp:func:`uart_flush`.
 
@@ -236,7 +228,7 @@ Communication Mode Selection
 
 The UART controller supports a number of communication modes. A mode can be selected using the function :cpp:func:`uart_set_mode`. Once a specific mode is selected, the UART driver handles the behavior of a connected UART device accordingly. As an example, it can control the RS485 driver chip using the RTS line to allow half-duplex RS485 communication.
 
-.. code-block:: c
+.. code-block:: bash
 
     // Setup UART in rs485 half duplex mode
     ESP_ERROR_CHECK(uart_set_mode(uart_num, UART_MODE_RS485_HALF_DUPLEX));
@@ -320,7 +312,7 @@ The API also defines several macros. For example, :c:macro:`UART_HW_FIFO_LEN` de
         :not SOC_LP_GPIO_MATRIX_SUPPORTED: - The GPIO pins for the LP UART controller are unalterable, because there is no LP GPIO matrix on the target. Please see **{IDF_TARGET_NAME} Technical Reference Manual** > **IO MUX and GPIO Matrix (GPIO, IO MUX)** > **LP IO MUX Functions List** [`PDF <{IDF_TARGET_TRM_EN_URL}#lp-io-mux-func-list>`__] for the specific pin numbers.
 
 
-Overview of RS485 Specific Communication Options
+Overview of RS485 Specific Communication 0ptions
 ------------------------------------------------
 
 .. note::
@@ -328,16 +320,12 @@ Overview of RS485 Specific Communication Options
     The following section uses ``[UART_REGISTER_NAME].[UART_FIELD_BIT]`` to refer to UART register fields/bits. For more information on a specific option bit, see **{IDF_TARGET_NAME} Technical Reference Manual** > **UART Controller (UART)** > **Register Summary** [`PDF <{IDF_TARGET_TRM_EN_URL}#uart-reg-summ>`__]. Use the register name to navigate to the register description and then find the field/bit.
 
 - ``UART_RS485_CONF_REG.UART_RS485_EN``: setting this bit enables RS485 communication mode support.
-- ``UART_RS485_CONF_REG.UART_RS485TX_RX_EN``: if this bit is set, the receiver can receive data while the transmitter is sending (echo; can be used for collision detection).
-- ``UART_RS485_CONF_REG.UART_RS485RXBY_TX_EN``: if this bit is set, the transmitter can still send data if the receiver is busy (remove collisions automatically by hardware).
-
-The ``UART_RS485TX_RX_EN`` and ``UART_RS485RXBY_TX_EN`` bits take effect only when ``UART_RS485_EN`` is set. Programming them while the UART remains in :cpp:enumerator:`UART_MODE_UART` has no effect.
-
-Additionally, when RS485 mode is enabled, the driver does not add any turnaround delay between the switch of transmitter mode and receiver mode. Protocols that need extra bus-release time after a frame or extra setup time before a frame can call :cpp:func:`uart_enable_rs485_turnaround_delay` to add an extra turnaround delay of one bit.
+- ``UART_RS485_CONF_REG.UART_RS485TX_RX_EN``: if this bit is set, the transmitter's output signal loops back to the receiver's input signal.
+- ``UART_RS485_CONF_REG.UART_RS485RXBY_TX_EN``: if this bit is set, the transmitter will still be sending data if the receiver is busy (remove collisions automatically by hardware).
 
 The {IDF_TARGET_NAME}'s RS485 UART hardware can detect signal collisions during transmission of a datagram and generate the interrupt ``UART_RS485_CLASH_INT`` if this interrupt is enabled. The term collision means that a transmitted datagram is not equal to the one received on the other end. Data collisions are usually associated with the presence of other active devices on the bus or might occur due to bus errors.
 
-The collision detection feature allows handling collisions when their interrupts are activated and triggered. The interrupts ``UART_RS485_FRM_ERR_INT`` and ``UART_RS485_PARITY_ERR_INT`` can be used with the collision detection feature to control frame errors and parity bit errors accordingly in RS485 mode. This functionality is supported in the UART driver and can be used by selecting the :cpp:enumerator:`UART_MODE_RS485_COLLISION_DETECT` mode (see the function :cpp:func:`uart_set_mode`).
+The collision detection feature allows handling collisions when their interrupts are activated and triggered. The interrupts ``UART_RS485_FRM_ERR_INT`` and ``UART_RS485_PARITY_ERR_INT`` can be used with the collision detection feature to control frame errors and parity bit errors accordingly in RS485 mode. This functionality is supported in the UART driver and can be used by selecting the :cpp:enumerator:`UART_MODE_RS485_APP_CTRL` mode (see the function :cpp:func:`uart_set_mode`).
 
 The collision detection feature can work with circuit A and circuit C (see Section `Interface Connection Options`_). Use the function :cpp:func:`uart_get_collision_flag` to check if the collision detection flag has been raised. In the case of using circuit A or B, either DTR or RTS pin can be connected to the DE/~RE pin of the transceiver module to achieve half-duplex communication.
 
@@ -374,14 +362,14 @@ Circuit A: Collision Detection Circuit
                     |              B|----------<> B
          TXD ------>| D    ADM483   |
  ESP                |               |     RS485 bus side
-         DTR ------>| DE            |
+     DTR/RTS ------>| DE            |
                     |              A|----------<> A
                +----| /RE           |
                |    +-------x-------+
                |            |
               GND          GND
 
-This circuit is preferable because it allows for collision detection and is quite simple at the same time. The receiver in the line driver is constantly enabled, which allows the UART to monitor the RS485 bus during transmission. Connect DTR to the DE pin, and call :cpp:func:`uart_set_mode` with :cpp:enumerator:`UART_MODE_RS485_COLLISION_DETECT` (``UART_RS485_CONF_REG.UART_RS485TX_RX_EN`` set to allow receiving while transmitting). In that mode the UART compares the transmitted data with the data on the bus and can report a collision through :cpp:func:`uart_get_collision_flag`.
+This circuit is preferable because it allows for collision detection and is quite simple at the same time. The receiver in the line driver is constantly enabled, which allows the UART to monitor the RS485 bus. Echo suppression is performed by the UART peripheral when the bit ``UART_RS485_CONF_REG.UART_RS485TX_RX_EN`` is enabled.
 
 
 Circuit B: Manual Switching Transmitter/Receiver Without Collision Detection
@@ -404,7 +392,7 @@ Circuit B: Manual Switching Transmitter/Receiver Without Collision Detection
                             |
                            GND
 
-This circuit does not allow for collision detection, because DE and /RE are tied together and the receiver is disabled while transmitting. Connect DTR or RTS to DE/~RE, and call :cpp:func:`uart_set_mode` with :cpp:enumerator:`UART_MODE_RS485_HALF_DUPLEX` (``UART_RS485_CONF_REG.UART_RS485TX_RX_EN`` cleared since it is half-duplex); the driver flushes residual RX FIFO data after transmission to suppress phantom null bytes.
+This circuit does not allow for collision detection. It suppresses the null bytes that the hardware receives when the bit ``UART_RS485_CONF_REG.UART_RS485TX_RX_EN`` is set. The bit ``UART_RS485_CONF_REG.UART_RS485RXBY_TX_EN`` is not applicable in this case.
 
 
 Circuit C: Auto Switching Transmitter/Receiver
@@ -431,7 +419,7 @@ Circuit C: Auto Switching Transmitter/Receiver
                         |       |       |           |                    |
                        GND1    GND1    GND1        GND2                 GND2
 
-This galvanically isolated circuit does not require RTS or DTR control by a software application or driver, because it switches the transceiver direction from the TX line automatically. Therefore, :cpp:enumerator:`UART_MODE_UART` can be used with this schematic. Since the receiver in the line driver is constantly enabled, it receives echo during transmission; these echo bytes need to be flushed manually in the application. If :cpp:enumerator:`UART_MODE_RS485_COLLISION_DETECT` is used instead, the UART compares the transmitted data with the echo on the bus and reports a collision automatically through :cpp:func:`uart_get_collision_flag`.
+This galvanically isolated circuit does not require RTS pin control by a software application or driver because it controls the transceiver direction automatically. However, it requires suppressing null bytes during transmission by setting ``UART_RS485_CONF_REG.UART_RS485RXBY_TX_EN`` to 1 and ``UART_RS485_CONF_REG.UART_RS485TX_RX_EN`` to 0. This setup can work in any RS485 UART mode or even in :cpp:enumerator:`UART_MODE_UART`.
 
 
 Application Examples

@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2025-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2025 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -7,12 +7,6 @@
 #include <string.h>
 #include <fcntl.h>
 #include <sys/stat.h>
-#include <errno.h>
-#include <cstdlib>
-#include <ctime>
-#include <limits>
-#include <optional>
-#include <string>
 
 #include "ff.h"
 #include "esp_partition.h"
@@ -30,12 +24,9 @@ static BYTE pdrv;
 static wl_handle_t wl_handle;
 static char drv[3];
 
-/** Set after successful `esp_vfs_fat_register` in test_setup (for duplicate-register checks). */
-static FATFS *s_linux_registered_fs = nullptr;
-
 static void test_setup(void)
 {
-    FATFS *fs = nullptr;
+    FATFS *fs;
     esp_err_t ret = ESP_OK;
     FRESULT fr_result;
 
@@ -74,14 +65,13 @@ static void test_setup(void)
         .fat_drive = drv,
         .max_files = 5,
     };
-    ret = esp_vfs_fat_register(&conf, &fs);
+    ret = esp_vfs_fat_register_cfg(&conf, &fs);
     if (ret == ESP_ERR_INVALID_STATE) {
         // it's okay, already registered with VFS
     } else if (ret != ESP_OK) {
-        ESP_LOGD(TAG, "esp_vfs_fat_register failed 0x(%x)", ret);
+        ESP_LOGD(TAG, "esp_vfs_fat_register_cfg failed 0x(%x)", ret);
     }
     REQUIRE(ret == ESP_OK);
-    s_linux_registered_fs = fs;
 
     //Mount the volume
     fr_result = f_mount(fs, "", 0);
@@ -101,7 +91,6 @@ static void test_teardown(void)
     esp_result = wl_unmount(wl_handle);
     esp_vfs_fat_unregister_path("/linux");
     REQUIRE(esp_result == ESP_OK);
-    s_linux_registered_fs = nullptr;
 }
 
 static void test_fatfs_create_file_with_text(const char* name, const char* text)
@@ -118,13 +107,13 @@ static void test_fatfs_create_file_with_text(const char* name, const char* text)
 
 static void test_open_read_write_file()
 {
-    constexpr char test_str[] = "0123456789\n";
+    constexpr const char *test_str = "0123456789\n";
     const char *filename = "/linux/test.txt";
     test_fatfs_create_file_with_text(filename, test_str);
 
     int fd = open(filename, O_RDWR);
 
-    char data[sizeof(test_str) - 1];
+    char data[strlen(test_str)];
     size_t sz = read(fd, data, strlen(test_str));
     REQUIRE(sz == strlen(test_str));
     REQUIRE(0 == strncmp(data, test_str, strlen(test_str)));
@@ -220,34 +209,6 @@ TEST_CASE("pwrite() works well", "[fatfs]")
 {
     test_setup();
     test_pwrite();
-    test_teardown();
-}
-
-TEST_CASE("duplicate esp_vfs_fat_register sets out_fs to existing FATFS", "[fatfs]")
-{
-    test_setup();
-    REQUIRE(s_linux_registered_fs != nullptr);
-
-    FATFS *fs2 = nullptr;
-    esp_vfs_fat_conf_t conf = {
-        .base_path = "/linux",
-        .fat_drive = drv,
-        .max_files = 5,
-    };
-    esp_err_t r = esp_vfs_fat_register(&conf, &fs2);
-    REQUIRE(r == ESP_ERR_INVALID_STATE);
-    REQUIRE(fs2 != nullptr);
-    REQUIRE(fs2 == s_linux_registered_fs);
-
-    // Same FATFS object must still back the mounted VFS (no second registration).
-    const char *probe = "/linux/rereg_probe.txt";
-    unlink(probe);
-    int fd = open(probe, O_CREAT | O_RDWR | O_TRUNC, 0666);
-    REQUIRE(fd >= 0);
-    REQUIRE(write(fd, "ok\n", 3) == 3);
-    REQUIRE(close(fd) == 0);
-    unlink(probe);
-
     test_teardown();
 }
 
@@ -491,103 +452,84 @@ TEST_CASE("can ftruncate", "[fatfs]")
     test_teardown();
 }
 
-class ScopedTimeZone
+void test_fatfs_utime(const char* filename, const char* root_dir)
 {
-public:
-    explicit ScopedTimeZone(const char *tz)
-    {
-        if (const char *current = getenv("TZ")) {
-            saved_tz = current;
-        }
-        REQUIRE(setenv("TZ", tz, 1) == 0);
-        tzset();
-    }
+    struct stat achieved_stat;
+    struct tm desired_tm;
+    struct utimbuf desired_time = {
+        .actime = 0, // access time is not supported
+        .modtime = 0,
+    };
+    time_t false_now = 0;
+    memset(&desired_tm, 0, sizeof(struct tm));
 
-    ~ScopedTimeZone()
-    {
-        if (saved_tz) {
-            setenv("TZ", saved_tz->c_str(), 1);
-        } else {
-            unsetenv("TZ");
-        }
-        tzset();
-    }
+    // Setting up a false actual time - used when the file is created and for modification with the current time
+    desired_tm.tm_mon = 10 - 1;
+    desired_tm.tm_mday = 31;
+    desired_tm.tm_year = 2018 - 1900;
+    desired_tm.tm_hour = 10;
+    desired_tm.tm_min = 35;
+    desired_tm.tm_sec = 23;
 
-    ScopedTimeZone(const ScopedTimeZone &) = delete;
-    ScopedTimeZone &operator=(const ScopedTimeZone &) = delete;
-    ScopedTimeZone(ScopedTimeZone &&) = delete;
-    ScopedTimeZone &operator=(ScopedTimeZone &&) = delete;
+    false_now = mktime(&desired_tm);
 
-private:
-    std::optional<std::string> saved_tz;
-};
+    struct timeval now = { .tv_sec = false_now, .tv_usec = 0};
+    settimeofday(&now, NULL);
 
-static time_t make_local_time(int year, int month, int day, int hour = 0, int minute = 0, int second = 0)
-{
-    struct tm date = {};
-    date.tm_year = year - 1900;
-    date.tm_mon = month - 1;
-    date.tm_mday = day;
-    date.tm_hour = hour;
-    date.tm_min = minute;
-    date.tm_sec = second;
-    date.tm_isdst = -1;
-    time_t result = mktime(&date);
-    REQUIRE(result != (time_t)-1);
-    return result;
+    test_fatfs_create_file_with_text(filename, "");
+
+    // 00:00:00. January 1st, 1980 - FATFS cannot handle earlier dates
+    desired_tm.tm_mon = 1 - 1;
+    desired_tm.tm_mday = 1;
+    desired_tm.tm_year = 1980 - 1900;
+    desired_tm.tm_hour = 0;
+    desired_tm.tm_min = 0;
+    desired_tm.tm_sec = 0;
+    printf("Testing mod. time: %s", asctime(&desired_tm));
+    desired_time.modtime = mktime(&desired_tm);
+    REQUIRE(0 == utime(filename, &desired_time));
+    REQUIRE(0 == stat(filename, &achieved_stat));
+    REQUIRE(desired_time.modtime == achieved_stat.st_mtime);
+
+    // current time
+    REQUIRE(0 == utime(filename, NULL));
+    REQUIRE(0 == stat(filename, &achieved_stat));
+    printf("Mod. time changed to (false actual time): %s", ctime(&achieved_stat.st_mtime));
+    REQUIRE(desired_time.modtime != achieved_stat.st_mtime);
+    REQUIRE(false_now - achieved_stat.st_mtime <= 2); // two seconds of tolerance are given
+
+    // 23:59:08. December 31st, 2037
+    desired_tm.tm_mon = 12 - 1;
+    desired_tm.tm_mday = 31;
+    desired_tm.tm_year = 2037 - 1900;
+    desired_tm.tm_hour = 23;
+    desired_tm.tm_min = 59;
+    desired_tm.tm_sec = 8;
+    printf("Testing mod. time: %s", asctime(&desired_tm));
+    desired_time.modtime = mktime(&desired_tm);
+    REQUIRE(0 == utime(filename, &desired_time));
+    REQUIRE(0 == stat(filename, &achieved_stat));
+    REQUIRE(desired_time.modtime == achieved_stat.st_mtime);
+
+    //WARNING: it has the Unix Millennium bug (Y2K38)
+
+    // 00:00:00. January 1st, 1970 - FATFS cannot handle years before 1980
+    desired_tm.tm_mon = 1 - 1;
+    desired_tm.tm_mday = 1;
+    desired_tm.tm_year = 1970 - 1900;
+    desired_tm.tm_hour = 0;
+    desired_tm.tm_min = 0;
+    desired_tm.tm_sec = 0;
+    printf("Testing mod. time: %s", asctime(&desired_tm));
+    desired_time.modtime = mktime(&desired_tm);
+    REQUIRE(-1 == utime(filename, &desired_time));
+    REQUIRE(EINVAL == errno);
 }
 
 TEST_CASE("utime sets modification time", "[fatfs]")
 {
-    const ScopedTimeZone timezone_guard("UTC0");
     test_setup();
-
-    const char *filename = "/linux/utime.txt";
-    test_fatfs_create_file_with_text(filename, "");
-    struct stat achieved_stat;
-
-    const time_t latest_fat_time = make_local_time(2107, 12, 31, 23, 59, 58);
-    const time_t valid_times[] = {
-        make_local_time(1980, 1, 1),
-        latest_fat_time,
-        make_local_time(2037, 12, 31, 23, 59, 8),
-        latest_fat_time + 1,
-        make_local_time(2050, 1, 1),
-    };
-    for (time_t mtime : valid_times) {
-        const struct utimbuf desired_time = { .actime = 0, .modtime = mtime };
-        REQUIRE(utime(filename, &desired_time) == 0);
-        REQUIRE(stat(filename, &achieved_stat) == 0);
-        REQUIRE(achieved_stat.st_mtime == mtime - (mtime % 2));
-    }
-
-    const time_t invalid_times[] = {
-        make_local_time(1970, 1, 1),
-        make_local_time(1979, 12, 31, 23, 59, 58),
-        make_local_time(2108, 1, 1),
-        std::numeric_limits<time_t>::max(), // Outside localtime_r()'s range on 64-bit hosts.
-    };
-    for (time_t mtime : invalid_times) {
-        REQUIRE(stat(filename, &achieved_stat) == 0);
-        const time_t previous_mtime = achieved_stat.st_mtime;
-        const struct utimbuf desired_time = { .actime = 0, .modtime = mtime };
-        const int ret = utime(filename, &desired_time);
-        const int saved_errno = errno;
-        REQUIRE(ret == -1);
-        REQUIRE(saved_errno == EINVAL);
-        REQUIRE(stat(filename, &achieved_stat) == 0);
-        REQUIRE(achieved_stat.st_mtime == previous_mtime);
-    }
-
-    REQUIRE(stat(filename, &achieved_stat) == 0);
-    const time_t previous_mtime = achieved_stat.st_mtime;
-    const time_t before = time(NULL);
-    REQUIRE(utime(filename, NULL) == 0);
-    const time_t after = time(NULL);
-    REQUIRE(stat(filename, &achieved_stat) == 0);
-    REQUIRE(achieved_stat.st_mtime != previous_mtime);
-    REQUIRE(achieved_stat.st_mtime >= before - (before % 2));
-    REQUIRE(achieved_stat.st_mtime <= after);
+    test_fatfs_utime("/linux/utime.txt", "/linux");
     test_teardown();
 }
 
@@ -633,31 +575,5 @@ TEST_CASE("can create and remove directories", "[fatfs]")
 {
     test_setup();
     test_mkdir_rmdir();
-    test_teardown();
-}
-
-TEST_CASE("esp_vfs_fat_create_contiguous_file works (requires FF_USE_EXPAND)", "[fatfs]")
-{
-    /* Do not gate this case on FF_USE_EXPAND: with expand disabled the test app
-     * fails to link (undefined reference to f_expand), catching ffconf regressions. */
-    STATIC_REQUIRE(FF_USE_EXPAND == 1);
-
-    test_setup();
-
-    const char *base_path = "/linux";
-    const char *full_path = "/linux/expand.txt";
-    constexpr uint64_t desired_size = 64;
-
-    remove(full_path);
-    REQUIRE(esp_vfs_fat_create_contiguous_file(base_path, full_path, desired_size, true) == ESP_OK);
-
-    struct stat st;
-    REQUIRE(stat(full_path, &st) == 0);
-    REQUIRE(st.st_size == (off_t)desired_size);
-
-    bool is_contiguous = false;
-    REQUIRE(esp_vfs_fat_test_contiguous_file(base_path, full_path, &is_contiguous) == ESP_OK);
-    REQUIRE(is_contiguous);
-
     test_teardown();
 }

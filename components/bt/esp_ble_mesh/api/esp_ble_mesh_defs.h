@@ -1,16 +1,11 @@
 /*
- * SPDX-FileCopyrightText: 2017-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2017-2025 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
 
 #ifndef _ESP_BLE_MESH_DEFS_H_
 #define _ESP_BLE_MESH_DEFS_H_
-
-/* Set by esp_ble_iso's zephyr/autoconf.h: the two header sets define the same names */
-#ifdef ESP_BLE_ISO_ZEPHYR_HEADERS
-#error "esp_ble_iso/audio and esp_ble_mesh headers cannot be included in the same file"
-#endif
 
 #include <stdint.h>
 
@@ -1254,7 +1249,7 @@ typedef union {
      * @brief ESP_BLE_MESH_NODE_PROV_OUTPUT_STRING_EVT
      */
     struct ble_mesh_output_str_evt_param {
-        char string[ESP_BLE_MESH_PROV_OUTPUT_OOB_MAX_LEN + 1];  /*!< String of Output OOB Authentication */
+        char string[8];                         /*!< String of Output OOB Authentication */
     } node_prov_output_str;                     /*!< Event parameter of ESP_BLE_MESH_NODE_PROV_OUTPUT_STRING_EVT */
     /**
      * @brief ESP_BLE_MESH_NODE_PROV_INPUT_EVT
@@ -1407,7 +1402,7 @@ typedef union {
         uint8_t link_idx;                       /*!< Index of the provisioning link */
         /** Union of output OOB */
         union {
-            char string[ESP_BLE_MESH_PROV_OUTPUT_OOB_MAX_LEN + 1];  /*!< String output by the Provisioner */
+            char string[8];                     /*!< String output by the Provisioner */
             uint32_t number;                    /*!< Number output by the Provisioner */
         };
     } provisioner_prov_output;                  /*!< Event parameter of ESP_BLE_MESH_PROVISIONER_PROV_OUTPUT_EVT */

@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2015-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2015-2025 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -85,26 +85,23 @@ static void btc_key_value_to_string(uint8_t *key_value, char *value_str, int key
 
 bool btc_config_init(void)
 {
-    if (osi_mutex_new(&lock) != 0) {
-        BTC_TRACE_ERROR("%s unable to create lock.\n", __func__);
-        return false;
-    }
-
+    osi_mutex_new(&lock);
     config = config_new(CONFIG_FILE_PATH);
     if (!config) {
-        BTC_TRACE_WARNING("%s unable to load/parse config; starting unconfigured without overwriting NVS.\n", __func__);
+        BTC_TRACE_WARNING("%s unable to load config file; starting unconfigured.\n", __func__);
         config = config_new_empty();
         if (!config) {
             BTC_TRACE_ERROR("%s unable to allocate a config object.\n", __func__);
             goto error;
         }
-    } else if (config_save(config, CONFIG_FILE_PATH)) {
+    }
+    if (config_save(config, CONFIG_FILE_PATH)) {
         // unlink(LEGACY_CONFIG_FILE_PATH);
     }
 
     return true;
 
-error:
+error:;
     config_free(config);
     osi_mutex_free(&lock);
     config = NULL;
@@ -185,7 +182,7 @@ bool btc_config_get_str(const char *section, const char *key, char *value, int *
         return false;
     }
 
-    BCM_STRLCPY_S(value, stored_value, *size_bytes);
+    strlcpy(value, stored_value, *size_bytes);
     *size_bytes = strlen(value) + 1;
 
     return true;
@@ -201,20 +198,6 @@ bool btc_config_set_str(const char *section, const char *key, const char *value)
     config_set_string(config, section, key, value, false);
 
     return true;
-}
-
-static inline int hex_digit_value(char c)
-{
-    if ((c >= '0') && (c <= '9')) {
-        return c - '0';
-    }
-    if ((c >= 'a') && (c <= 'f')) {
-        return c - 'a' + 10;
-    }
-    if ((c >= 'A') && (c <= 'F')) {
-        return c - 'A' + 10;
-    }
-    return -1;
 }
 
 bool btc_config_get_bin(const char *section, const char *key, uint8_t *value, size_t *length)
@@ -242,7 +225,9 @@ bool btc_config_get_bin(const char *section, const char *key, uint8_t *value, si
         }
 
     for (*length = 0; *value_str; value_str += 2, *length += 1) {
-        value[*length] = (uint8_t)((hex_digit_value(value_str[0]) << 4) | hex_digit_value(value_str[1]));
+        unsigned int val;
+        sscanf(value_str, "%02x", &val);
+        value[*length] = (uint8_t)(val);
     }
 
     return true;
@@ -288,7 +273,6 @@ bool btc_config_set_bin(const char *section, const char *key, const uint8_t *val
 
     config_set_string(config, section, key, str, false);
 
-    memset(str, 0, length * 2 + 1);
     osi_free(str);
     return true;
 }
@@ -357,17 +341,14 @@ int btc_config_clear(void)
 {
     assert(config != NULL);
 
-    btc_config_lock();
-
     config_free(config);
+
     config = config_new_empty();
     if (config == NULL) {
-        btc_config_unlock();
-        return -1;
+        return false;
     }
-    bool ret = config_save(config, CONFIG_FILE_PATH);
-    btc_config_unlock();
-    return ret ? 0 : -1;
+    int ret = config_save(config, CONFIG_FILE_PATH);
+    return ret;
 }
 
 void btc_config_lock(void)

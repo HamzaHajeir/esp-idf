@@ -8,7 +8,6 @@ This section contains reference of the high-level storage APIs. They are based o
 - :doc:`Partitions API <partition>` allow block based access to SPI flash according to the :doc:`/api-guides/partition-tables`.
 - :doc:`Non-Volatile Storage library (NVS) <nvs_flash>` implements a fault-tolerant wear-levelled key-value storage in SPI NOR flash.
 - :doc:`Virtual File System (VFS) <vfs>` library provides an interface for registration of file system drivers. SPIFFS, FAT and various other file system libraries are based on the VFS.
-- :doc:`Block Device Layer <blockdev>` defines a common block-device abstraction so storage drivers, middleware, and filesystems can interoperate without bespoke adapters.
 - :doc:`SPIFFS <spiffs>` is a wear-levelled file system optimized for SPI NOR flash, well suited for small partition sizes and low throughput
 - :doc:`FAT <fatfs>` is a standard file system which can be used in SPI flash or on SD/MMC cards
 - :doc:`Wear Levelling <wear-levelling>` library implements a flash translation layer (FTL) suitable for SPI NOR flash. It is used as a container for FAT partitions in flash.
@@ -34,7 +33,6 @@ For information about storage security, please refer to :doc:`Storage Security <
     nvs_partition_parse.rst
     sdmmc
     partition
-    blockdev
     spiffs
     vfs
     wear-levelling
@@ -63,10 +61,6 @@ Examples
       - Shows the use of the API available to the bootloader code to read NVS data.
     * - :example:`nvsgen <storage/nvs/nvsgen>`
       - Demonstrates how to use the Python-based NVS image generation tool to create an NVS partition image from the contents of a CSV file.
-    * - :example:`nvs_partition_bdl <storage/bdl/nvs_partition>`
-      - NVS on an IDF partition through a block device. NVS already wear-levels.
-    * - :example:`nvs_ext_flash_bdl <storage/bdl/advanced/nvs_ext_flash>`
-      - NVS on a 24 KB slice of external NOR. No journal; NVS already wear-levels.
     * - :example:`nvs_console <storage/nvs/nvs_console>`
       - Demonstrates how to use NVS through an interactive console interface.
 
@@ -89,24 +83,10 @@ Examples
       - **Description**
     * - :example:`fatfsgen <storage/fatfs/fatfsgen>`
       - Demonstrates the capabilities of Python-based tooling for FATFS images available on host computers.
-    * - :example:`fatfs_sdmmc_bdl <storage/bdl/fatfs_sdmmc>`
-      - FatFS on a whole SD card through the BDL mount.
     * - :example:`ext_flash_fatfs <storage/fatfs/ext_flash>`
       - Demonstrates using FATFS over wear leveling on external flash.
-    * - :example:`fatfs_sdmmc_gpart_bdl <storage/bdl/fatfs_sdmmc_gpart>`
-      - FatFS on one raw slice of an SD card.
-    * - :example:`fatfs_wl_bdl <storage/bdl/basic>`
-      - Demonstrates using FATFS over a BDL wear-levelling stack on internal flash.
-    * - :example:`fatfs_wl_jrnl_bdl <storage/bdl/advanced/fatfs_wl_jrnl>`
-      - Power-loss-safe FatFS on internal flash: partition, wear levelling, journal.
-    * - :example:`fatfs_ext_flash_bdl <storage/bdl/advanced/fatfs_ext_flash>`
-      - FatFS on external NOR, whole chip or a 1 MiB slice, with wear levelling.
-    * - :example:`fatfs_sdmmc_jrnl_bdl <storage/bdl/advanced/fatfs_sdmmc_jrnl>`
-      - Crash-safe FatFS on a whole SD card.
     * - :example:`wear_leveling <storage/wear_levelling>`
       - Demonstrates using FATFS over wear leveling on internal flash.
-    * - :example:`fatfs_sdmmc_gpart_jrnl_bdl <storage/bdl/advanced/fatfs_sdmmc_gpart_jrnl>`
-      - Journaled FatFS on one slice of an SD card.
 
 .. list-table:: SPIFFS API examples
     :widths: 25 75
@@ -118,8 +98,6 @@ Examples
       - Shows the use of the SPIFFS API to initialize the filesystem and work with files using POSIX functions.
     * - :example:`spiffsgen <storage/spiffsgen>`
       - Demonstrates the capabilities of Python-based tooling for SPIFFS images available on host computers.
-    * - :example:`fatfs_ext_flash_jrnl_bdl <storage/bdl/advanced/fatfs_ext_flash_jrnl>`
-      - Journaled FatFS on external NOR, with wear levelling under the journal.
 
 .. list-table:: Partition API examples
     :widths: 25 75
@@ -140,7 +118,5 @@ Examples
       - **Description**
     * - :example:`littlefs <storage/littlefs>`
       - Shows the use of the LittleFS component to initialize the filesystem and work with a file using POSIX functions.
-    * - :example:`spi_nand_flash/littlefs <storage/spi_nand_flash/littlefs>`
-      - Shows how to mount LittleFS on external SPI NAND Flash via the Block Device Layer (BDL).
     * - :example:`semihost_vfs <storage/semihost_vfs>`
       - Demonstrates the use of the VFS API to let an ESP-based device access a file on a JTAG-connected host using POSIX functions.

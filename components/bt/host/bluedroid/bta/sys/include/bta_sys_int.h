@@ -53,15 +53,11 @@ typedef struct {
 typedef struct {
     tBTA_SYS_REG            *reg[BTA_ID_MAX];       /* registration structures */
     BOOLEAN                 is_reg[BTA_ID_MAX];     /* registration structures */
-    /* Release hook per subsystem, taken from its tBTA_SYS_REG. Kept apart from
-     * reg[] because the messages that most need releasing are the ones that
-     * arrive after bta_sys_deregister() cleared that slot. */
-    tBTA_SYS_FREE_NESTED    *free_nested[BTA_ID_MAX];
     tBTA_SYS_HW_STATE state;
     tBTA_SYS_HW_CBACK *sys_hw_cback[BTA_SYS_MAX_HW_MODULES];    /* enable callback for each HW modules */
     UINT32                  sys_hw_module_active;   /* bitmask of all active modules */
-#if (CLASSIC_BT_INCLUDED == TRUE)
     UINT16                  sys_features;           /* Bitmask of sys features */
+
     tBTA_SYS_CONN_CBACK     *prm_cb;                 /* role management callback registered by DM */
     tBTA_SYS_CONN_CBACK     *ppm_cb;                 /* low power management callback registered by DM */
     tBTA_SYS_CONN_CBACK     *p_policy_cb;            /* link policy change callback registered by DM */
@@ -76,7 +72,6 @@ typedef struct {
 #endif
     /* VS event handler */
     tBTA_SYS_VS_EVT_HDLR   *p_vs_evt_hdlr;
-#endif // #if (CLASSIC_BT_INCLUDED == TRUE)
 
 } tBTA_SYS_CB;
 

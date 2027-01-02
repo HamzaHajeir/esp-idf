@@ -2,7 +2,7 @@
 
 /*
  * SPDX-FileCopyrightText: 2017 Intel Corporation
- * SPDX-FileContributor: 2018-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileContributor: 2018-2025 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -144,7 +144,7 @@ static int adv_send(struct net_buf *buf)
         struct bt_mesh_ble_adv_data data = {0};
         struct bt_mesh_ble_adv_tx *tx = cb_data;
 
-        if (tx == NULL || tx->buf == NULL) {
+        if (tx == NULL) {
             BT_ERR("Invalid adv user data");
             net_buf_unref(buf);
             return -EINVAL;
@@ -174,15 +174,7 @@ static int adv_send(struct net_buf *buf)
     }
 #endif /* CONFIG_BLE_MESH_SUPPORT_BLE_ADV */
 
-#if CONFIG_BLE_MESH_SUPPORT_BLE_ADV
-    bool is_ble_adv = (BLE_MESH_ADV(buf)->type == BLE_MESH_ADV_BLE);
-
-    if (!is_ble_adv) {
-        net_buf_unref(buf);
-    }
-#else /* CONFIG_BLE_MESH_SUPPORT_BLE_ADV */
     net_buf_unref(buf);
-#endif /* CONFIG_BLE_MESH_SUPPORT_BLE_ADV */
 
     if (!start_cb_called && cb && cb->start) {
         cb->start(duration, err, cb_data);
@@ -190,11 +182,6 @@ static int adv_send(struct net_buf *buf)
 
     if (err) {
         BT_ERR("Start advertising failed: err %d", err);
-#if CONFIG_BLE_MESH_SUPPORT_BLE_ADV
-        if (is_ble_adv) {
-            net_buf_unref(buf);
-        }
-#endif /* CONFIG_BLE_MESH_SUPPORT_BLE_ADV */
         return err;
     }
 
@@ -212,11 +199,6 @@ static int adv_send(struct net_buf *buf)
 #endif /* CONFIG_BLE_MESH_USE_BLE_50 */
 
     BLE_MESH_SEND_END_CB(err, cb, cb_data);
-#if CONFIG_BLE_MESH_SUPPORT_BLE_ADV
-    if (is_ble_adv) {
-        net_buf_unref(buf);
-    }
-#endif /* CONFIG_BLE_MESH_SUPPORT_BLE_ADV */
     if (err) {
         BT_ERR("Stop advertising failed: err %d", err);
         return 0;
@@ -235,7 +217,7 @@ static QueueHandle_t relay_adv_handle_get(void)
 
     adv_type = bt_mesh_adv_types_mgmt_get(BLE_MESH_ADV_RELAY_DATA);
 
-    if (adv_type == NULL || adv_type->adv_q == NULL) {
+    if (adv_type->adv_q == NULL) {
         BT_DBG("HandleNotFound");
         return NULL;
     }

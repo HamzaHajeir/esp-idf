@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2021-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2021-2023 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Unlicense OR CC0-1.0
  */
@@ -44,7 +44,7 @@ static const struct ble_gatt_svc_def gatt_svr_svcs[] = {
         /*** Service ***/
         .type = BLE_GATT_SVC_TYPE_PRIMARY,
         .uuid = &gatt_svr_svc_uuid.u,
-        .characteristics = (const struct ble_gatt_chr_def[])
+        .characteristics = (struct ble_gatt_chr_def[])
         { {
                 /*** This characteristic can be subscribed to by writing 0x00 and 0x01 to the CCCD ***/
                 .uuid = &gatt_svr_chr_uuid.u,
@@ -57,7 +57,7 @@ static const struct ble_gatt_svc_def gatt_svr_svcs[] = {
                 .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_NOTIFY | BLE_GATT_CHR_F_INDICATE,
 #endif
                 .val_handle = &gatt_svr_chr_val_handle,
-                .descriptors = (struct ble_gatt_dsc_def *)(const struct ble_gatt_dsc_def[]) {
+                .descriptors = (struct ble_gatt_dsc_def[]) {
                     {
                         .uuid = &gatt_svr_dsc_uuid.u,
 #if CONFIG_EXAMPLE_ENCRYPTION
@@ -150,11 +150,9 @@ gatt_svc_access(uint16_t conn_handle, uint16_t attr_handle,
                                 sizeof(gatt_svr_chr_val),
                                 sizeof(gatt_svr_chr_val),
                                 &gatt_svr_chr_val, NULL);
-            if (rc == 0) {
-                ble_gatts_chr_updated(attr_handle);
-                MODLOG_DFLT(INFO, "Notification/Indication scheduled for "
-                            "all subscribed peers.\n");
-            }
+            ble_gatts_chr_updated(attr_handle);
+            MODLOG_DFLT(INFO, "Notification/Indication scheduled for "
+                        "all subscribed peers.\n");
             return rc;
         }
         goto unknown;
@@ -171,7 +169,7 @@ gatt_svc_access(uint16_t conn_handle, uint16_t attr_handle,
         if (ble_uuid_cmp(uuid, &gatt_svr_dsc_uuid.u) == 0) {
             rc = os_mbuf_append(ctxt->om,
                                 &gatt_svr_dsc_val,
-                                sizeof(gatt_svr_dsc_val));
+                                sizeof(gatt_svr_chr_val));
             return rc == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
         }
         goto unknown;
@@ -228,12 +226,8 @@ gatt_svr_init(void)
 {
     int rc;
 
-#if CONFIG_BT_NIMBLE_GAP_SERVICE
     ble_svc_gap_init();
-#endif /* CONFIG_BT_NIMBLE_GAP_SERVICE */
-#if MYNEWT_VAL(BLE_GATTS)
     ble_svc_gatt_init();
-#endif
 
     rc = ble_gatts_count_cfg(gatt_svr_svcs);
     if (rc != 0) {

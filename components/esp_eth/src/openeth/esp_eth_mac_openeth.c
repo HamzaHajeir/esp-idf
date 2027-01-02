@@ -28,7 +28,7 @@
 #include "esp_mac.h"
 #include "esp_eth_mac_openeth.h"
 
-ESP_LOG_ATTR_TAG_DRAM(TAG, "opencores.emac");
+static const char *TAG = "opencores.emac";
 
 // Driver state structure
 typedef struct {
@@ -63,7 +63,7 @@ static IRAM_ATTR void emac_opencores_isr_handler(void *args)
     }
 
     if (status & OPENETH_INT_BUSY) {
-        ESP_DRAM_LOGW(TAG, "RX frame dropped (0x%" PRIx32 ")", status);
+        ESP_EARLY_LOGW(TAG, "%s: RX frame dropped (0x%" PRIx32 ")", __func__, status);
     }
 
     // Clear interrupt
@@ -275,10 +275,7 @@ static esp_err_t emac_opencores_receive(esp_eth_mac_t *mac, uint8_t *buf, uint32
         ret = ESP_ERR_INVALID_STATE;
         goto err;
     }
-    /* OpenCores ethmac (and QEMU's model of it) stores the FCS after the frame.
-     * Strip it like the ESP EMAC drivers do, so upper layers (e.g. MACsec, which
-     * locates the ICV at the end of the frame) see the frame without FCS. */
-    size_t rx_length = desc_val.len > ETH_CRC_LEN ? desc_val.len - ETH_CRC_LEN : desc_val.len;
+    size_t rx_length = desc_val.len;
     ESP_GOTO_ON_FALSE(*length >= rx_length, ESP_ERR_INVALID_SIZE, err, TAG, "RX length too large");
     *length = rx_length;
     memcpy(buf, desc_val.rxpnt, *length);

@@ -19,12 +19,6 @@
 #include "ap_config.h"
 #include "sta_info.h"
 #include "esp_wps_i.h"
-#ifdef CONFIG_OWE_SOFTAP
-#include "esp_owe_i.h"
-#endif
-#if defined(CONFIG_SAE) && defined(CONFIG_ESP_WIFI_SOFTAP_SAE_SUPPORT) && defined(ESP_SUPPLICANT)
-#include "esp_wpa3_i.h"
-#endif
 
 static void ap_sta_delayed_1x_auth_fail_cb(void *eloop_ctx, void *timeout_ctx);
 void hostapd_wps_eap_completed(struct hostapd_data *hapd);
@@ -76,7 +70,6 @@ static void ap_sta_list_del(struct hostapd_data *hapd, struct sta_info *sta)
 }
 
 
-
 void ap_sta_hash_add(struct hostapd_data *hapd, struct sta_info *sta)
 {
 	sta->hnext = hapd->sta_hash[STA_HASH(sta->addr)];
@@ -107,37 +100,23 @@ static void ap_sta_hash_del(struct hostapd_data *hapd, struct sta_info *sta)
 
 void ap_free_sta(struct hostapd_data *hapd, struct sta_info *sta)
 {
-#if defined(CONFIG_SAE) && defined(CONFIG_ESP_WIFI_SOFTAP_SAE_SUPPORT) && defined(ESP_SUPPLICANT)
-    /* Never leave a timeout referring to a freed STA or hostap instance. */
-    wpa3_hostap_auth_cancel_pending_timeout(hapd, sta);
-#endif
 	ap_sta_hash_del(hapd, sta);
 	ap_sta_list_del(hapd, sta);
 
 	hapd->num_sta--;
 
 #ifdef CONFIG_SAE
-#ifdef ESP_SUPPLICANT
-	/*
-	 * When crypto_busy is set the SAE context has been detached and is owned by
-	 * an in-flight crypto job (sta->sae is NULL here); the completion handler
-	 * frees it after detecting the STA is gone, so we must not touch it.
-	 */
-	if (sta->sae) {
-		sae_clear_data(sta->sae);
-		os_free(sta->sae);
-		sta->sae = NULL;
-	}
-	if (sta->sae_accepted) {
-		sae_clear_data(sta->sae_accepted);
-		os_free(sta->sae_accepted);
-		sta->sae_accepted = NULL;
+	sae_clear_data(sta->sae);
+	os_free(sta->sae);
+	if (sta->lock) {
+		os_semphr_give(sta->lock);
+		os_mutex_delete(sta->lock);
+		sta->lock = NULL;
 	}
 	if (sta->sae_data) {
 		wpabuf_free(sta->sae_data);
 		sta->sae_data = NULL;
 	}
-#endif /* ESP_SUPPLICANT */
 #endif /* CONFIG_SAE */
 	wpa_auth_sta_deinit(sta->wpa_sm);
 #ifdef CONFIG_WPS_REGISTRAR
@@ -148,9 +127,6 @@ void ap_free_sta(struct hostapd_data *hapd, struct sta_info *sta)
 
 	wpabuf_free(sta->wps_ie);
 #endif
-#ifdef CONFIG_OWE_SOFTAP
-       esp_owe_sta_clear_exchange(sta);
-#endif /* CONFIG_OWE_SOFTAP */
 
 	os_free(sta);
 }
@@ -158,14 +134,16 @@ void ap_free_sta(struct hostapd_data *hapd, struct sta_info *sta)
 
 void hostapd_free_stas(struct hostapd_data *hapd)
 {
-	struct sta_info *sta;
+	struct sta_info *sta, *prev;
 
-	while (1) {
-		sta = hapd->sta_list;
-		if (!sta) {
-			break;
-		}
-		ap_free_sta(hapd, sta);
+	sta = hapd->sta_list;
+
+	while (sta) {
+		prev = sta;
+		sta = sta->next;
+		wpa_printf(MSG_DEBUG, "Removing station " MACSTR,
+			   MAC2STR(prev->addr));
+		ap_free_sta(hapd, prev);
 	}
 }
 
@@ -175,12 +153,12 @@ struct sta_info * ap_sta_add(struct hostapd_data *hapd, const u8 *addr)
 	struct sta_info *sta;
 
 	sta = ap_get_sta(hapd, addr);
-	if (sta) {
+	if (sta)
 		return sta;
-	}
 
 	wpa_printf(MSG_DEBUG, "  New STA");
 	if (hapd->num_sta >= hapd->conf->max_num_sta) {
+		/* FIX: might try to remove some old STAs first? */
 		wpa_printf(MSG_DEBUG, "no more room for new STAs (%d/%d)",
 			   hapd->num_sta, hapd->conf->max_num_sta);
 		return NULL;
@@ -198,6 +176,11 @@ struct sta_info * ap_sta_add(struct hostapd_data *hapd, const u8 *addr)
 	hapd->sta_list = sta;
 	hapd->num_sta++;
 	ap_sta_hash_add(hapd, sta);
+#ifdef CONFIG_SAE
+	sta->sae_commit_processing = false;
+	sta->remove_pending = false;
+	sta->lock = os_semphr_create(1, 1);
+#endif /* CONFIG_SAE */
 
 	return sta;
 }
@@ -231,7 +214,7 @@ void ap_sta_delayed_1x_auth_fail_disconnect(struct hostapd_data *hapd,
 	eloop_cancel_timeout(ap_sta_delayed_1x_auth_fail_cb, hapd, sta);
 	eloop_register_timeout(0, 10000, ap_sta_delayed_1x_auth_fail_cb,
 			       hapd, sta);
-	if (wps_get_status() == WPS_STATUS_PENDING && wps_get_owner() == WPS_OWNER_REGISTRAR)
+	if (wps_get_status() == WPS_STATUS_PENDING)
 		wps_set_status(WPS_STATUS_SUCCESS);
 }
 

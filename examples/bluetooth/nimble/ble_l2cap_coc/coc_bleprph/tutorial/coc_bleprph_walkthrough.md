@@ -150,8 +150,8 @@ esp_err_t esp_nimble_init(void)
 ```
 The host is configured by setting up the callbacks for Stack-reset, Stack-sync, and Storage status.
 ```c
-ble_hs_cfg.reset_cb = bleprph_on_reset;
-ble_hs_cfg.sync_cb = bleprph_on_sync;
+ble_hs_cfg.reset_cb = blecent_on_reset;
+ble_hs_cfg.sync_cb = blecent_on_sync;
 ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
 ```
 ## Security Manager Configuration
@@ -271,25 +271,19 @@ bleprph_l2cap_coc_accept(uint16_t conn_handle, uint16_t peer_mtu,
                          struct ble_l2cap_chan *chan)
 {
     struct os_mbuf *sdu_rx;
-    int rc;
 
-    console_printf("LE CoC accepting, chan: 0x%08x, peer_mtu %d\n",
-                   (unsigned) (uint32_t) chan, peer_mtu);
+    console_printf("LE CoC accepting, chan: 0x%08lx, peer_mtu %d\n",
+                   (uint32_t) chan, peer_mtu);
 
     sdu_rx = os_mbuf_get_pkthdr(&sdu_os_mbuf_pool, 0);
     if (!sdu_rx) {
         return BLE_HS_ENOMEM;
     }
 
-    /* recv_ready keeps sdu_rx only on success. */
-    rc = ble_l2cap_recv_ready(chan, sdu_rx);
-    if (rc != 0) {
-        os_mbuf_free_chain(sdu_rx);
-    }
-    return rc;
+    return ble_l2cap_recv_ready(chan, sdu_rx);
 }
 ```
-This function prepares an L2CAP COC for data reception by allocating an SDU buffer and signaling readiness. `ble_l2cap_recv_ready` keeps that buffer only on success. Any other return leaves it with the caller, so the function frees it. If the allocation fails, it returns an out-of-memory error code.
+This function prepares an L2CAP COC for data reception by allocating an SDU buffer, printing relevant information to the console, and signaling readiness to receive data on the specified channel. If memory allocation fails, it returns an out-of-memory error code.
 
 `Parameters`:
 - uint16_t conn_handle: This parameter represents the connection handle, which is a unique identifier for the BLE connection associated with the incoming COC.
@@ -305,7 +299,7 @@ This function prepares an L2CAP COC for data reception by allocating an SDU buff
 `Memory Allocation Check`:
 - If memory allocation fails (i.e., sdu_rx is NULL), it returns an error code BLE_HS_ENOMEM to indicate that there was not enough memory to allocate the SDU.
 L2CAP Receive Ready:
-- If memory allocation is successful, the function calls ble_l2cap_recv_ready(chan, sdu_rx). That call keeps the SDU only when it returns 0. On any other return the function frees sdu_rx.
+- If memory allocation is successful, the function proceeds to indicate that the COC is ready to receive data by calling ble_l2cap_recv_ready(chan, sdu_rx). This function prepares the L2CAP channel for data reception, passing in the channel pointer (chan) and the allocated SDU (sdu_rx).
 
 ## BLEPRPH Gap Event
 The below event handler is responsible for responding to BLE connection events. It logs connection status, retrieves and prints connection information, resumes advertising if the connection fails, and creates an L2CAP server if the connection is successful

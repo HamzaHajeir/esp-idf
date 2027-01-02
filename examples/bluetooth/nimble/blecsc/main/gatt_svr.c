@@ -75,39 +75,30 @@ gatt_svr_chr_access_device_info(uint16_t conn_handle,
                                 struct ble_gatt_access_ctxt *ctxt,
                                 void *arg);
 
-static const ble_uuid16_t uuid_svc_csc = BLE_UUID16_INIT(GATT_CSC_UUID);
-static const ble_uuid16_t uuid_chr_csc_measurement = BLE_UUID16_INIT(GATT_CSC_MEASUREMENT_UUID);
-static const ble_uuid16_t uuid_chr_csc_feature = BLE_UUID16_INIT(GATT_CSC_FEATURE_UUID);
-static const ble_uuid16_t uuid_chr_sensor_location = BLE_UUID16_INIT(GATT_SENSOR_LOCATION_UUID);
-static const ble_uuid16_t uuid_chr_sc_control_point = BLE_UUID16_INIT(GATT_SC_CONTROL_POINT_UUID);
-static const ble_uuid16_t uuid_svc_dev_info = BLE_UUID16_INIT(GATT_DEVICE_INFO_UUID);
-static const ble_uuid16_t uuid_chr_manuf_name = BLE_UUID16_INIT(GATT_MANUFACTURER_NAME_UUID);
-static const ble_uuid16_t uuid_chr_model_num = BLE_UUID16_INIT(GATT_MODEL_NUMBER_UUID);
-
 static const struct ble_gatt_svc_def gatt_svr_svcs[] = {
     {
         /* Service: Cycling Speed and Cadence */
         .type = BLE_GATT_SVC_TYPE_PRIMARY,
-        .uuid = &uuid_svc_csc.u,
-        .characteristics = (const struct ble_gatt_chr_def[]) { {
+        .uuid = BLE_UUID16_DECLARE(GATT_CSC_UUID),
+        .characteristics = (struct ble_gatt_chr_def[]) { {
             /* Characteristic: Cycling Speed and Cadence Measurement */
-            .uuid = &uuid_chr_csc_measurement.u,
+            .uuid = BLE_UUID16_DECLARE(GATT_CSC_MEASUREMENT_UUID),
             .access_cb = gatt_svr_chr_access_csc_measurement,
             .val_handle = &csc_measurement_handle,
             .flags = BLE_GATT_CHR_F_NOTIFY,
         }, {
             /* Characteristic: Cycling Speed and Cadence features */
-            .uuid = &uuid_chr_csc_feature.u,
+            .uuid = BLE_UUID16_DECLARE(GATT_CSC_FEATURE_UUID),
             .access_cb = gatt_svr_chr_access_csc_feature,
             .flags = BLE_GATT_CHR_F_READ,
         }, {
             /* Characteristic: Sensor Location */
-            .uuid = &uuid_chr_sensor_location.u,
+            .uuid = BLE_UUID16_DECLARE(GATT_SENSOR_LOCATION_UUID),
             .access_cb = gatt_svr_chr_access_sensor_location,
             .flags = BLE_GATT_CHR_F_READ,
         }, {
             /* Characteristic: SC Control Point*/
-            .uuid = &uuid_chr_sc_control_point.u,
+            .uuid = BLE_UUID16_DECLARE(GATT_SC_CONTROL_POINT_UUID),
             .access_cb = gatt_svr_chr_access_sc_control_point,
             .val_handle = &csc_control_point_handle,
             .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_INDICATE,
@@ -119,15 +110,15 @@ static const struct ble_gatt_svc_def gatt_svr_svcs[] = {
     {
         /* Service: Device Information */
         .type = BLE_GATT_SVC_TYPE_PRIMARY,
-        .uuid = &uuid_svc_dev_info.u,
-        .characteristics = (const struct ble_gatt_chr_def[]) { {
+        .uuid = BLE_UUID16_DECLARE(GATT_DEVICE_INFO_UUID),
+        .characteristics = (struct ble_gatt_chr_def[]) { {
             /* Characteristic: * Manufacturer name */
-            .uuid = &uuid_chr_manuf_name.u,
+            .uuid = BLE_UUID16_DECLARE(GATT_MANUFACTURER_NAME_UUID),
             .access_cb = gatt_svr_chr_access_device_info,
             .flags = BLE_GATT_CHR_F_READ,
         }, {
             /* Characteristic: Model number string */
-            .uuid = &uuid_chr_model_num.u,
+            .uuid = BLE_UUID16_DECLARE(GATT_MODEL_NUMBER_UUID),
             .access_cb = gatt_svr_chr_access_device_info,
             .flags = BLE_GATT_CHR_F_READ,
         }, {
@@ -200,9 +191,6 @@ gatt_svr_chr_access_sc_control_point(uint16_t conn_handle,
 
     /* Allocate response buffer */
     om_indication = ble_hs_mbuf_att_pkt();
-    if (om_indication == NULL) {
-        return BLE_HS_ENOMEM;
-    }
 
     switch(op_code){
 #if (CSC_FEATURES & CSC_FEATURE_WHEEL_REV_DATA)
@@ -212,7 +200,6 @@ gatt_svr_chr_access_sc_control_point(uint16_t conn_handle,
                               sizeof(new_cumulative_wheel_rev_arr),
                               new_cumulative_wheel_rev_arr);
         if (rc != 0){
-            os_mbuf_free_chain(om_indication);
             return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
         }
 
@@ -229,8 +216,7 @@ gatt_svr_chr_access_sc_control_point(uint16_t conn_handle,
         /* Read new sensor location value*/
         rc = os_mbuf_copydata(ctxt->om, 1, 1, &new_sensor_location);
         if (rc != 0){
-            os_mbuf_free_chain(om_indication);
-            return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+          return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
         }
 
 
@@ -254,25 +240,11 @@ gatt_svr_chr_access_sc_control_point(uint16_t conn_handle,
         break;
     }
 
-    /* Append Response Op Code, Request Op Code, and Response Value */
-    uint8_t rsp_op = SC_CP_OP_RESPONSE;
-    rc = os_mbuf_append(om_indication, &rsp_op, sizeof(rsp_op));
-    if (rc != 0) {
-        os_mbuf_free_chain(om_indication);
-        return BLE_ATT_ERR_INSUFFICIENT_RES;
-    }
-
-    rc = os_mbuf_append(om_indication, &op_code, sizeof(op_code));
-    if (rc != 0) {
-        os_mbuf_free_chain(om_indication);
-        return BLE_ATT_ERR_INSUFFICIENT_RES;
-    }
-
+    /* Append response value */
     rc = os_mbuf_append(om_indication, &response, sizeof(response));
 
     if (rc != 0){
-        os_mbuf_free_chain(om_indication);
-        return BLE_ATT_ERR_INSUFFICIENT_RES;
+      return BLE_ATT_ERR_INSUFFICIENT_RES;
     }
 
 #if (CSC_FEATURES & CSC_FEATURE_MULTIPLE_SENSOR_LOC)
@@ -280,16 +252,16 @@ gatt_svr_chr_access_sc_control_point(uint16_t conn_handle,
     if (op_code == SC_CP_OP_REQ_SUPPORTED_SENSOR_LOCATIONS){
       rc = os_mbuf_append(om_indication, &csc_supported_sensor_locations,
                           sizeof(csc_supported_sensor_locations));
-      if (rc != 0){
-          os_mbuf_free_chain(om_indication);
-          return BLE_ATT_ERR_INSUFFICIENT_RES;
-      }
+    }
+
+    if (rc != 0){
+      return BLE_ATT_ERR_INSUFFICIENT_RES;
     }
 #endif
 
     rc = ble_gatts_indicate_custom(conn_handle, csc_control_point_handle,
                                    om_indication);
-    /* om_indication is consumed (freed) by ble_gatts_indicate_custom regardless of result */
+
     return rc;
 }
 
@@ -343,9 +315,6 @@ gatt_svr_chr_notify_csc_measurement(uint16_t conn_handle)
 #endif
 
     om = ble_hs_mbuf_from_flat(data_buf, data_offset);
-    if (om == NULL) {
-        return BLE_HS_ENOMEM;
-    }
 
     rc = ble_gatts_notify_custom(conn_handle, csc_measurement_handle, om);
     return rc;

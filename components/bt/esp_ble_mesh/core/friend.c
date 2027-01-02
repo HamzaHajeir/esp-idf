@@ -378,7 +378,6 @@ static struct net_buf *create_friend_pdu(struct bt_mesh_friend *frnd,
                                          struct net_buf_simple *sdu)
 {
     struct net_buf *buf = NULL;
-    size_t mic_len = info->ctl ? BLE_MESH_MIC_LONG : BLE_MESH_MIC_SHORT;
 
     BT_DBG("CreatFrndPDU");
 
@@ -399,13 +398,6 @@ static struct net_buf *create_friend_pdu(struct bt_mesh_friend *frnd,
 
     net_buf_add_be16(buf, info->src);
     net_buf_add_be16(buf, info->dst);
-
-    if (sdu->len + mic_len > net_buf_tailroom(buf)) {
-        BT_ERR("Friend PDU too large: sdu %u mic %u tailroom %u",
-               sdu->len, (unsigned)mic_len, (unsigned)net_buf_tailroom(buf));
-        net_buf_unref(buf);
-        return NULL;
-    }
 
     net_buf_add_mem(buf, sdu->data, sdu->len);
 
@@ -524,15 +516,11 @@ static int unseg_app_sdu_prepare(struct bt_mesh_friend *frnd,
         return 0;
     }
 
-    BT_DBG("Re-encryptFriendPdu %06x/%06x", meta.net.seq, bt_mesh.seq);
-
     err = unseg_app_sdu_decrypt(frnd, buf, &meta);
     if (err) {
         BT_WARN("Decryption failed! %d", err);
         return err;
     }
-
-    meta.net.seq = bt_mesh.seq;
 
     err = unseg_app_sdu_encrypt(frnd, buf, &meta);
     if (err) {
@@ -584,7 +572,6 @@ static int encrypt_friend_pdu(struct bt_mesh_friend *frnd, struct net_buf *buf,
             }
         }
 
-        /* Increment the sequence number for later usage */
         seq = bt_mesh_next_seq();
         sys_put_be24(seq, &buf->data[2]);
 
@@ -680,7 +667,6 @@ static void enqueue_sub_cfm(struct bt_mesh_friend *frnd, uint8_t xact)
     }
 
     if (encrypt_friend_pdu(frnd, buf, false)) {
-        net_buf_unref(buf);
         return;
     }
 
@@ -1002,7 +988,7 @@ int bt_mesh_friend_clear_cfm(struct bt_mesh_net_rx *rx,
 
     frnd = find_clear(rx->ctx.addr);
     if (!frnd) {
-        BT_WARN("No pending clear procedure for 0x%04x", rx->ctx.addr);
+        BT_WARN("No pending clear procedure for 0x%02x", rx->ctx.addr);
         return 0;
     }
 
@@ -1052,7 +1038,6 @@ static void enqueue_offer(struct bt_mesh_friend *frnd, int8_t rssi)
     }
 
     if (encrypt_friend_pdu(frnd, buf, true)) {
-        net_buf_unref(buf);
         return;
     }
 
@@ -1150,21 +1135,23 @@ int bt_mesh_friend_req(struct bt_mesh_net_rx *rx, struct net_buf_simple *buf)
     if (frnd) {
         BT_WARN("Existing LPN re-requesting Friendship");
         friend_clear(frnd, BLE_MESH_FRIENDSHIP_TERMINATE_RECV_FRND_REQ);
-    } else {
-        for (i = 0; i < ARRAY_SIZE(bt_mesh.frnd); i++) {
-            if (!bt_mesh.frnd[i].valid) {
-                frnd = &bt_mesh.frnd[i];
-                break;
-            }
-        }
+        goto init_friend;
+    }
 
-        if (!frnd) {
-            BT_WARN("No free Friend contexts for new LPN");
-            return -ENOMEM;
+    for (i = 0; i < ARRAY_SIZE(bt_mesh.frnd); i++) {
+        if (!bt_mesh.frnd[i].valid) {
+            frnd = &bt_mesh.frnd[i];
+            frnd->valid = 1U;
+            break;
         }
     }
 
-    frnd->valid = 1U;
+    if (!frnd) {
+        BT_WARN("No free Friend contexts for new LPN");
+        return -ENOMEM;
+    }
+
+init_friend:
     frnd->lpn = rx->ctx.addr;
     frnd->num_elem = msg->num_elem;
     frnd->net_idx = rx->sub->net_idx;
@@ -1278,11 +1265,6 @@ static void enqueue_friend_pdu(struct bt_mesh_friend *frnd,
     net_buf_slist_put(&seg->queue, buf);
 
     if (type == BLE_MESH_FRIEND_PDU_COMPLETE) {
-        /* First merge segments into the main queue (preserves the slist chain),
-         * then clear frags/flags. Note: net_buf.frags and net_buf.node.next
-         * share the same memory (union), so clearing frags before merge would
-         * break the slist chain.
-         */
         sys_slist_merge_slist(&frnd->queue, &seg->queue);
 
         frnd->queue_size += seg->seg_count;
@@ -1718,9 +1700,6 @@ static bool friend_queue_has_space(struct bt_mesh_friend *frnd, uint16_t addr,
         }
 
         total += seg->seg_count;
-        if (total > CONFIG_BLE_MESH_FRIEND_QUEUE_SIZE) {
-            return false;
-        }
     }
 
     BT_DBG("TotalCount %u", total);
@@ -1730,7 +1709,7 @@ static bool friend_queue_has_space(struct bt_mesh_friend *frnd, uint16_t addr,
      * is because we don't have a mechanism of aborting already pending
      * segmented messages to free up buffers.
      */
-    return (CONFIG_BLE_MESH_FRIEND_QUEUE_SIZE - total) >= seg_count;
+    return (CONFIG_BLE_MESH_FRIEND_QUEUE_SIZE - total) > seg_count;
 }
 
 bool bt_mesh_friend_queue_has_space(uint16_t net_idx, uint16_t src, uint16_t dst,
@@ -1776,6 +1755,7 @@ bool bt_mesh_friend_queue_has_space(uint16_t net_idx, uint16_t src, uint16_t dst
 static bool friend_queue_prepare_space(struct bt_mesh_friend *frnd, uint16_t addr,
                                        const uint64_t *seq_auth, uint8_t seg_count)
 {
+    bool pending_segments = false;
     uint8_t avail_space = 0U;
 
     BT_DBG("FrndQueuePrepareSpace");
@@ -1786,8 +1766,9 @@ static bool friend_queue_prepare_space(struct bt_mesh_friend *frnd, uint16_t add
     }
 
     avail_space = CONFIG_BLE_MESH_FRIEND_QUEUE_SIZE - frnd->queue_size;
+    pending_segments = false;
 
-    while (avail_space < seg_count) {
+    while (pending_segments || avail_space < seg_count) {
         struct net_buf *buf = (void *)sys_slist_get(&frnd->queue);
 
         if (!buf) {
@@ -1795,10 +1776,13 @@ static bool friend_queue_prepare_space(struct bt_mesh_friend *frnd, uint16_t add
             return false;
         }
 
-        BT_DBG("AvailSpace %u QueueSize %u", avail_space, frnd->queue_size);
+        BT_DBG("PendingSeg %u AvailSpace %u QueueSize %u",
+               pending_segments, avail_space, frnd->queue_size);
 
         frnd->queue_size--;
         avail_space++;
+
+        pending_segments = (buf->flags & NET_BUF_FRAGS);
 
         /* Make sure old slist entry state doesn't remain */
         buf->frags = NULL;
@@ -1825,12 +1809,6 @@ void bt_mesh_friend_enqueue_rx(struct bt_mesh_net_rx *rx,
     if (!rx->friend_match ||
         (rx->ctx.recv_ttl <= 1U && rx->net_if != BLE_MESH_NET_IF_LOCAL) ||
         bt_mesh_friend_get() != BLE_MESH_FRIEND_ENABLED) {
-        return;
-    }
-
-    if (sbuf->len + (rx->ctl ? BLE_MESH_MIC_LONG : BLE_MESH_MIC_SHORT) >
-        BLE_MESH_ADV_DATA_SIZE - BLE_MESH_NET_HDR_LEN) {
-        BT_ERR("Oversized Friend RX PDU (len %u, ctl %u)", sbuf->len, rx->ctl);
         return;
     }
 
@@ -1868,12 +1846,6 @@ bool bt_mesh_friend_enqueue_tx(struct bt_mesh_net_tx *tx,
 
     if (!bt_mesh_friend_match(tx->sub->net_idx, tx->ctx->addr) ||
         bt_mesh_friend_get() != BLE_MESH_FRIEND_ENABLED) {
-        return matched;
-    }
-
-    if (sbuf->len + ((tx->ctx->app_idx == BLE_MESH_KEY_UNUSED) ? BLE_MESH_MIC_LONG : BLE_MESH_MIC_SHORT) >
-        BLE_MESH_ADV_DATA_SIZE - BLE_MESH_NET_HDR_LEN) {
-        BT_ERR("Oversized Friend TX PDU (len %u)", sbuf->len);
         return matched;
     }
 

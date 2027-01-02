@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2025-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2025 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -83,13 +83,6 @@ typedef enum {
     UART_INTR_CMD_CHAR_DET     = (0x1 << 18),
     UART_INTR_WAKEUP           = (0x1 << 19),
 } uart_intr_t;
-
-typedef enum {
-    UART_LL_MEM_LP_MODE_DEEP_SLEEP,  // memory enters deep sleep in low power stage
-    UART_LL_MEM_LP_MODE_LIGHT_SLEEP, // memory enters light sleep in low power stage
-    UART_LL_MEM_LP_MODE_SHUT_DOWN,   // memory is powered down in low power stage
-    UART_LL_MEM_LP_MODE_DISABLE,     // disable low power stage behavior
-} uart_ll_mem_lp_mode_t;
 
 /**
  * @brief Sync the update to UART core clock domain
@@ -257,101 +250,6 @@ FORCE_INLINE_ATTR void uart_ll_get_sclk(uart_dev_t *hw, soc_module_clk_t *source
 }
 
 /**
- * @brief  Force UART memory block powered on by software.
- *
- * @param  uart_num UART port number, the max port number is (UART_NUM_MAX -1).
- *
- * @return None.
- */
-FORCE_INLINE_ATTR void uart_ll_mem_force_power_on(uart_port_t uart_num)
-{
-    switch (uart_num) {
-    case 0:
-        PCR.uart0_mem_lp_ctrl.uart0_mem_force_ctrl = 1;
-        PCR.uart0_mem_lp_ctrl.uart0_mem_lp_en = 0;
-        break;
-    case 1:
-        PCR.uart1_mem_lp_ctrl.uart1_mem_force_ctrl = 1;
-        PCR.uart1_mem_lp_ctrl.uart1_mem_lp_en = 0;
-        break;
-    default:
-        abort();
-        break;
-    }
-}
-
-/**
- * @brief  Force UART memory block in low power by software.
- *
- * @param  uart_num UART port number, the max port number is (UART_NUM_MAX -1).
- *
- * @return None.
- */
-FORCE_INLINE_ATTR void uart_ll_mem_force_low_power(uart_port_t uart_num)
-{
-    switch (uart_num) {
-    case 0:
-        PCR.uart0_mem_lp_ctrl.uart0_mem_force_ctrl = 1;
-        PCR.uart0_mem_lp_ctrl.uart0_mem_lp_en = 1;
-        break;
-    case 1:
-        PCR.uart1_mem_lp_ctrl.uart1_mem_force_ctrl = 1;
-        PCR.uart1_mem_lp_ctrl.uart1_mem_lp_en = 1;
-        break;
-    default:
-        abort();
-        break;
-    }
-}
-
-/**
- * @brief  Control UART memory block by PMU logic.
- *
- * @param  uart_num UART port number, the max port number is (UART_NUM_MAX -1).
- *
- * @return None.
- */
-FORCE_INLINE_ATTR void uart_ll_mem_power_by_pmu(uart_port_t uart_num)
-{
-    switch (uart_num) {
-    case 0:
-        PCR.uart0_mem_lp_ctrl.uart0_mem_force_ctrl = 0;
-        PCR.uart0_mem_lp_ctrl.uart0_mem_lp_en = 0;
-        break;
-    case 1:
-        PCR.uart1_mem_lp_ctrl.uart1_mem_force_ctrl = 0;
-        PCR.uart1_mem_lp_ctrl.uart1_mem_lp_en = 0;
-        break;
-    default:
-        abort();
-        break;
-    }
-}
-
-/**
- * @brief  Set UART memory low power mode in low power stage.
- *
- * @param  uart_num UART port number, the max port number is (UART_NUM_MAX -1).
- * @param  mode UART memory low power mode.
- *
- * @return None.
- */
-FORCE_INLINE_ATTR void uart_ll_mem_set_low_power_mode(uart_port_t uart_num, uart_ll_mem_lp_mode_t mode)
-{
-    switch (uart_num) {
-    case 0:
-        PCR.uart0_mem_lp_ctrl.uart0_mem_lp_mode = mode;
-        break;
-    case 1:
-        PCR.uart1_mem_lp_ctrl.uart1_mem_lp_mode = mode;
-        break;
-    default:
-        abort();
-        break;
-    }
-}
-
-/**
  * @brief  Configure the baud-rate.
  *
  * @param  hw Beginning address of the peripheral registers.
@@ -397,37 +295,9 @@ FORCE_INLINE_ATTR uint32_t uart_ll_get_baudrate(uart_dev_t *hw, uint32_t sclk_fr
 {
     typeof(hw->clkdiv_sync) div_reg;
     div_reg.val = hw->clkdiv_sync.val;
-    int sclk_div = UART_LL_PCR_REG_U32_GET(hw, sclk_conf, sclk_div_num) + 1;
+    int sclk_div;
+    sclk_div = UART_LL_PCR_REG_U32_GET(hw, sclk_conf, sclk_div_num) + 1;
     return ((sclk_freq << 4)) / (((div_reg.clkdiv << 4) | div_reg.clkdiv_frag) * sclk_div);
-}
-
-/**
- * @brief  Set the UART glitch filter threshold. Any high pulse lasting shorter than this value will be ignored when the filter is enabled.
- *
- * @param  hw Beginning address of the peripheral registers.
- * @param  glitch_filt_thrd The glitch filter threshold to be set (unit: ns)
- * @param  sclk_freq Frequency of the clock source of UART, in Hz.
- */
-FORCE_INLINE_ATTR void uart_ll_set_glitch_filt_thrd(uart_dev_t *hw, uint32_t glitch_filt_thrd, uint32_t sclk_freq)
-{
-    uint32_t clk_cycles = 0;
-    if (glitch_filt_thrd > 0) {
-        uint32_t ref_clk_freq = sclk_freq / (UART_LL_PCR_REG_U32_GET(hw, sclk_conf, sclk_div_num) + 1);
-        clk_cycles = ((uint64_t)glitch_filt_thrd * ref_clk_freq + 1000000000 - 1) / 1000000000; // round up to always filter something
-        HAL_ASSERT(clk_cycles <= UART_GLITCH_FILT_V);
-    }
-    HAL_FORCE_MODIFY_U32_REG_FIELD(hw->rx_filt, glitch_filt, clk_cycles);
-}
-
-/**
- * @brief  Enable or disable the UART glitch filter
- *
- * @param  hw Beginning address of the peripheral registers.
- * @param  enable True to enable the filter, False to disable the filter
- */
-FORCE_INLINE_ATTR void uart_ll_enable_glitch_filt(uart_dev_t *hw, bool enable)
-{
-    hw->rx_filt.glitch_filt_en = enable;
 }
 
 /**
@@ -914,15 +784,15 @@ FORCE_INLINE_ATTR void uart_ll_set_wakeup_mode(uart_dev_t *hw, uart_wakeup_mode_
     case UART_WK_MODE_ACTIVE_THRESH:
         hw->sleep_conf2.wk_mode_sel = 0;
         break;
-    case UART_WK_MODE_FIFO_THRESH:
-        hw->sleep_conf2.wk_mode_sel = 1;
-        break;
-    case UART_WK_MODE_START_BIT:
-        hw->sleep_conf2.wk_mode_sel = 2;
-        break;
-    case UART_WK_MODE_CHAR_SEQ:
-        hw->sleep_conf2.wk_mode_sel = 3;
-        break;
+    // case UART_WK_MODE_FIFO_THRESH:        // TODO: [ESP32H4] PM-457
+    //     hw->sleep_conf2.wk_mode_sel = 1;
+    //     break;
+    // case UART_WK_MODE_START_BIT:
+    //     hw->sleep_conf2.wk_mode_sel = 2;
+    //     break;
+    // case UART_WK_MODE_CHAR_SEQ:
+    //     hw->sleep_conf2.wk_mode_sel = 3;
+    //     break;
     default:
         abort();
         break;
@@ -1030,6 +900,8 @@ FORCE_INLINE_ATTR void uart_ll_set_mode_rs485_app_ctrl(uart_dev_t *hw)
     hw->conf0_sync.irda_en = 0;
     hw->conf0_sync.sw_rts = 0;
     hw->conf0_sync.irda_en = 0;
+    hw->rs485_conf_sync.dl0_en = 1;
+    hw->rs485_conf_sync.dl1_en = 1;
     hw->rs485_conf_sync.rs485_en = 1;
     uart_ll_update(hw);
 }
@@ -1045,11 +917,14 @@ FORCE_INLINE_ATTR void uart_ll_set_mode_rs485_half_duplex(uart_dev_t *hw)
 {
     // Enable receiver, sw_rts = 1  generates low level on RTS pin
     hw->conf0_sync.sw_rts = 1;
-    // No receiving while transmitting, this automatically remove echo
+    // Half duplex mode
     hw->rs485_conf_sync.rs485tx_rx_en = 0;
-    // Allow transmitting while receiving, this is to avoid collision
-    hw->rs485_conf_sync.rs485rxby_tx_en = 1;
+    // Setting this bit will allow data to be transmitted while receiving data(full-duplex mode).
+    // But note that this full-duplex mode has no conflict detection function
+    hw->rs485_conf_sync.rs485rxby_tx_en = 0;
     hw->conf0_sync.irda_en = 0;
+    hw->rs485_conf_sync.dl0_en = 1;
+    hw->rs485_conf_sync.dl1_en = 1;
     hw->rs485_conf_sync.rs485_en = 1;
     uart_ll_update(hw);
 }
@@ -1065,10 +940,11 @@ FORCE_INLINE_ATTR void uart_ll_set_mode_collision_detect(uart_dev_t *hw)
 {
     hw->conf0_sync.irda_en = 0;
     // Enable full-duplex mode
-    // Allow receiving while transmitting, so that collision can be detected
     hw->rs485_conf_sync.rs485tx_rx_en = 1;
     // Transmitter should send data when the receiver is busy,
     hw->rs485_conf_sync.rs485rxby_tx_en = 1;
+    hw->rs485_conf_sync.dl0_en = 1;
+    hw->rs485_conf_sync.dl1_en = 1;
     hw->conf0_sync.sw_rts = 0;
     hw->rs485_conf_sync.rs485_en = 1;
     uart_ll_update(hw);
@@ -1123,22 +999,6 @@ FORCE_INLINE_ATTR void uart_ll_set_mode(uart_dev_t *hw, uart_mode_t mode)
         uart_ll_set_mode_irda(hw);
         break;
     }
-}
-
-/**
- * @brief  Enable the RS485 turnaround delay.
- *
- * @param  hw Beginning address of the peripheral registers.
- * @param  before_start_bit True to add a turnaround delay of one cycle before the start bit.
- * @param  after_stop_bit True to add a turnaround delay of one cycle after the stop bit.
- *
- * @return None.
- */
-FORCE_INLINE_ATTR void uart_ll_enable_rs485_turnaround_delay(uart_dev_t *hw, bool before_start_bit, bool after_stop_bit)
-{
-    hw->rs485_conf_sync.dl0_en = before_start_bit;
-    hw->rs485_conf_sync.dl1_en = after_stop_bit;
-    uart_ll_update(hw);
 }
 
 /**

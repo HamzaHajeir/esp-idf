@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2023-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2023-2025 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -22,43 +22,6 @@ extern "C" {
 
 #define IEEE802154_OQPSK_2P4G_CHANNEL_MIN 11
 #define IEEE802154_OQPSK_2P4G_CHANNEL_MAX 26
-
-#if CONFIG_IEEE802154_HOST_TEST
-void ieee802154_handle_set_rx_addr(uint8_t *addr);
-void ieee802154_handle_set_tx_addr(uint8_t *addr);
-void ieee802154_handle_clear_events(uint16_t previous_events, uint16_t events);
-
-#define IEEE802154_SET_RX_ADDR(addr) do { \
-            uint8_t *rx_addr_ = (addr); \
-            ieee802154_ll_set_rx_addr(rx_addr_); \
-            ieee802154_handle_set_rx_addr(rx_addr_); \
-        } while (0)
-
-#define IEEE802154_SET_TX_ADDR(addr) do { \
-            uint8_t *tx_addr_ = (addr); \
-            ieee802154_ll_set_tx_addr(tx_addr_); \
-            ieee802154_handle_set_tx_addr(tx_addr_); \
-        } while (0)
-
-/* Ordinary memory cannot emulate the event register's hardware clear behavior.
- * Save the original bits before the LL write so the host can preserve other events. */
-#define IEEE802154_CLEAR_EVENTS(events) do { \
-            uint16_t clear_events_ = (events); \
-            uint16_t previous_events_ = ieee802154_ll_get_events(); \
-            ieee802154_ll_clear_events(clear_events_); \
-            ieee802154_handle_clear_events(previous_events_, clear_events_); \
-        } while (0)
-#else
-#define IEEE802154_SET_RX_ADDR(addr) ieee802154_ll_set_rx_addr(addr)
-#define IEEE802154_SET_TX_ADDR(addr) ieee802154_ll_set_tx_addr(addr)
-#define IEEE802154_CLEAR_EVENTS(events) ieee802154_ll_clear_events(events)
-#endif
-
-#define IEEE802154_RETURN_ON_FALSE_SILENTLY(a, ret) do {    \
-                if (unlikely(!(a))) {                       \
-                    return ret;                             \
-                }                                           \
-} while(0)
 
 static inline bool ieee802154_is_valid_channel(uint8_t channel)
 {
@@ -84,10 +47,10 @@ static inline bool ieee802154_is_valid_channel(uint8_t channel)
 #define IEEE802154_RECORD_EVENT(a) do { \
             g_ieee802154_probe.event[g_ieee802154_probe.event_index].event = a; \
             g_ieee802154_probe.event[g_ieee802154_probe.event_index].state = ieee802154_get_state(); \
-            if (a & IEEE802154_EVENT_RX_ABORT) { \
+            if (a == IEEE802154_EVENT_RX_ABORT) { \
                 g_ieee802154_probe.event[g_ieee802154_probe.event_index].abort_reason.rx \
                     = ieee802154_ll_get_rx_abort_reason(); \
-            } else if (a & IEEE802154_EVENT_TX_ABORT) { \
+            } else if (a == IEEE802154_EVENT_TX_ABORT) { \
                 g_ieee802154_probe.event[g_ieee802154_probe.event_index].abort_reason.tx \
                     = ieee802154_ll_get_tx_abort_reason(); \
             } \
@@ -159,14 +122,14 @@ typedef struct {
 #if CONFIG_IEEE802154_RECORD_ABORT
 #define IEEE802154_ASSERT_RECORD_ABORT_SIZE CONFIG_IEEE802154_RECORD_ABORT_SIZE
 #define IEEE802154_RECORD_ABORT(a) do { \
-            if (a & IEEE802154_EVENT_RX_ABORT) { \
+            if (a == IEEE802154_EVENT_RX_ABORT) { \
                 g_ieee802154_probe.abort[g_ieee802154_probe.abort_index].abort_reason.rx \
                     = ieee802154_ll_get_rx_abort_reason(); \
                 g_ieee802154_probe.abort[g_ieee802154_probe.abort_index].is_tx_abort = 0; \
                 g_ieee802154_probe.abort[g_ieee802154_probe.abort_index++].timestamp = esp_timer_get_time(); \
                 g_ieee802154_probe.abort_index = (g_ieee802154_probe.abort_index == IEEE802154_ASSERT_RECORD_ABORT_SIZE) ? \
                     0 : g_ieee802154_probe.abort_index; \
-            } else if (a & IEEE802154_EVENT_TX_ABORT) { \
+            } else if (a == IEEE802154_EVENT_TX_ABORT) { \
                 g_ieee802154_probe.abort[g_ieee802154_probe.abort_index].abort_reason.tx \
                     = ieee802154_ll_get_tx_abort_reason();\
                 g_ieee802154_probe.abort[g_ieee802154_probe.abort_index].is_tx_abort = 1; \

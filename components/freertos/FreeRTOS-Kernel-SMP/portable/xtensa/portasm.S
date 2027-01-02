@@ -3,7 +3,7 @@
  *
  * SPDX-License-Identifier: MIT
  *
- * SPDX-FileContributor: 2016-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileContributor: 2016-2022 Espressif Systems (Shanghai) CO LTD
  */
 /*
  * Copyright (c) 2015-2019 Cadence Design Systems, Inc.
@@ -284,7 +284,7 @@ _frxt_int_exit:
 * Manages the tick timer and calls xPortSysTickHandler() every tick.
 * See the detailed description of the XT_RTOS_ENTER macro in xtensa_rtos.h.
 *
-* Callable from C (obeys ABI conventions). Implemented in assembly code for performance.
+* Callable from C (obeys ABI conventions). Implemented in assmebly code for performance.
 *
 **********************************************************************************************************
 */
@@ -373,7 +373,7 @@ _frxt_timer_int:
 *                                           _frxt_tick_timer_init
 *                                      void _frxt_tick_timer_init(void)
 *
-* Initialize timer and timer interrupt handler (_xt_tick_divisor_init() has already been been called).
+* Initialize timer and timer interrrupt handler (_xt_tick_divisor_init() has already been been called).
 * Callable from C (obeys ABI conventions on entry).
 *
 **********************************************************************************************************
@@ -427,7 +427,7 @@ _frxt_tick_timer_init:
 *
 * The Xtensa port uses different stack frames for solicited and unsolicited task suspension (see
 * comments on stack frames in xtensa_context.h). This function restores the state accordingly.
-* If restoring a task that solicited entry, restores the minimal state and the task's CPENABLE.
+* If restoring a task that solicited entry, restores the minimal state and leaves CPENABLE clear.
 * If restoring a task that was preempted, restores all state including the task's CPENABLE.
 *
 * Entry:
@@ -463,22 +463,6 @@ _frxt_dispatch:
     l32i    sp,  a3, TOPOFSTACK_OFFS     /* SP = next_TCB->pxTopOfStack;  */
     s32i    a3,  a2, 0
 
-    #if XCHAL_CP_NUM > 0
-    /* Restore CPENABLE from task's co-processor save area, for both kinds of stack frame. */
-    get_cpsa_from_tcb a3, a2            /* After this, pointer to CP save area is in a3, a2 is destroyed */
-    l16ui   a2, a3, XT_CPENABLE         /* CPENABLE = cp_state->cpenable;   */
-    wsr     a2, CPENABLE
-    #endif
-
-#if ( configNUM_CORES > 1 )
-    /* Indicate that this CPU has completed startup. */
-    movi    a2, port_uxCoreStartupDone  /* a2 = &port_uxCoreStartupDone */
-    getcoreid a3
-    addx4   a2, a3, a2                  /* a2 = &port_uxCoreStartupDone[coreid] */
-    movi    a3, 1                       /* a3 = 1 */
-    s32i    a3, a2, 0                   /* port_uxCoreStartupDone[coreid] = 1 */
-#endif /* ( configNUM_CORES > 1 ) */
-
     /* Determine the type of stack frame. */
     l32i    a2,  sp, XT_STK_EXIT        /* exit dispatcher or solicited flag */
     bnez    a2,  .L_frxt_dispatch_stk
@@ -499,7 +483,7 @@ _frxt_dispatch:
     #endif
     l32i    a0,  sp, XT_SOL_PC
     #if XCHAL_CP_NUM > 0
-    /* Ensure wsr.CPENABLE has completed. */
+    /* Ensure wsr.CPENABLE is complete (should be, it was cleared on entry). */
     rsync
     #endif
     /* As soons as PS is restored, interrupts can happen. No need to sync PS. */
@@ -512,6 +496,17 @@ _frxt_dispatch:
     #endif
 
 .L_frxt_dispatch_stk:
+
+    #if XCHAL_CP_NUM > 0
+    /* Restore CPENABLE from task's co-processor save area. */
+    movi    a2, pxCurrentTCBs           /* cp_state =                       */
+    getcoreid a3
+    addx4   a2, a3, a2
+    l32i    a2, a2, 0
+    get_cpsa_from_tcb a2, a3            /* After this, pointer to CP save area is in a2, a3 is destroyed */
+    l16ui   a3, a2, XT_CPENABLE         /* CPENABLE = cp_state->cpenable;   */
+    wsr     a3, CPENABLE
+    #endif
 
     /* Interrupt stack frame. Restore full context and return to exit dispatcher. */
     call0   _xt_context_restore
@@ -541,7 +536,7 @@ _frxt_dispatch:
 *                            PERFORM A SOLICTED CONTEXT SWITCH (from a task)
 *                                        void vPortYield(void)
 *
-* This function saves the minimal state needed for a solicited task suspension, saves and clears CPENABLE,
+* This function saves the minimal state needed for a solicited task suspension, clears CPENABLE,
 * then tail-calls the dispatcher _frxt_dispatch() to perform the actual context switch
 *
 * At Entry:
@@ -606,15 +601,13 @@ vPortYield:
     s32i    sp,  a2, TOPOFSTACK_OFFS    /* pxCurrentTCBs->pxTopOfStack = SP  */
 
     #if XCHAL_CP_NUM > 0
-    /* Save CPENABLE in task's co-processor save area, and clear CPENABLE. The task stays the
-       owner of the co-processors it uses, so their full state is saved if another task takes them. */
+    /* Clear CPENABLE, also in task's co-processor state save area. */
     get_cpsa_from_tcb a2, a3            /* After this, pointer to CP save area is in a2, a3 is destroyed */
-    rsr     a3,  CPENABLE
-    beqz    a2,  1f
-    s16i    a3,  a2, XT_CPENABLE        /* cp_state->cpenable = CPENABLE;   */
-1:
     movi    a3,  0
     wsr     a3,  CPENABLE
+    beqz    a2,  1f
+    s16i    a3,  a2, XT_CPENABLE        /* clear saved cpenable             */
+1:
     #endif
 
     /* Tail-call dispatcher. */

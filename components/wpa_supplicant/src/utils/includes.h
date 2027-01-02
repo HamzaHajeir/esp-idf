@@ -20,10 +20,7 @@
 #define INCLUDES_H
 
 #include "supplicant_opt.h"
-#include "sdkconfig.h"
-#if CONFIG_ESP_WIFI_ENABLED || CONFIG_ESP_HOST_WIFI_ENABLED
 #include "esp_private/esp_wifi_private.h"
-#endif
 
 #define AES_SMALL_TABLES
 #define CONFIG_NO_RANDOM_POOL
@@ -83,8 +80,6 @@
 #include "esp32p4/rom/ets_sys.h"
 #elif CONFIG_IDF_TARGET_ESP32C61
 #include "esp32c61/rom/ets_sys.h"
-#elif CONFIG_IDF_TARGET_ESP32S31
-#include "esp32s31/rom/ets_sys.h"
 #endif
 
 #endif /* !__ets__ */

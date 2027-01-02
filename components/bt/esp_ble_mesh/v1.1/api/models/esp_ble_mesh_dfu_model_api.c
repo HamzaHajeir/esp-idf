@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2025-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2025 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -38,14 +38,6 @@ esp_err_t esp_ble_mesh_dfu_client_get_state(esp_ble_mesh_client_common_param_t *
         return ESP_ERR_INVALID_ARG;
     }
 
-    if (params->opcode == ESP_BLE_MESH_DFU_OP_UPDATE_METADATA_CHECK &&
-            get->dfu_metadata_check.metadata &&
-            (get->dfu_metadata_check.metadata->len > CONFIG_BLE_MESH_DFU_METADATA_MAXLEN ||
-             (get->dfu_metadata_check.metadata->len > 0 &&
-              get->dfu_metadata_check.metadata->data == NULL))) {
-        return ESP_ERR_INVALID_ARG;
-    }
-
     msg.sig = BTC_SIG_API_CALL;
     msg.pid = BTC_PID_DFU_CLIENT;
     msg.act = BTC_BLE_MESH_ACT_DFU_CLIENT_GET_STATE;
@@ -81,8 +73,7 @@ esp_err_t esp_ble_mesh_dfu_cli_img_send(esp_ble_mesh_dfu_cli_t *cli,
     arg.send_arg.xfer = xfer;
 
     return (btc_transfer_context(&msg, &arg, sizeof(btc_ble_mesh_dfu_client_args_t),
-                                 btc_ble_mesh_dfu_client_arg_deep_copy,
-                                 btc_ble_mesh_dfu_client_arg_deep_free) == BT_STATUS_SUCCESS ? ESP_OK : ESP_FAIL);
+                                 NULL, NULL) == BT_STATUS_SUCCESS ? ESP_OK : ESP_FAIL);
 }
 
 uint8_t esp_ble_mesh_dfu_cli_progress(esp_ble_mesh_dfu_cli_t *cli)

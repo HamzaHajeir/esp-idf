@@ -107,8 +107,6 @@ struct hostapd_data {
 	struct sta_info *sta_hash[STA_HASH_SIZE];
 	int num_sta; /* number of entries in sta_list */
 
-
-
 	struct eapol_authenticator *eapol_auth;
 	struct wpa_authenticator *wpa_auth;
 
@@ -145,6 +143,7 @@ struct hostapd_data {
 #ifdef CONFIG_SAE
 
 #define COMEBACK_KEY_SIZE 8
+#define COMEBACK_PENDING_IDX_SIZE 256
 
 	/** Key used for generating SAE anti-clogging tokens */
 	u8 comeback_key[COMEBACK_KEY_SIZE];
@@ -169,4 +168,5 @@ struct hostapd_data *hostapd_get_hapd_data(void);
 const struct hostapd_eap_user *
 hostapd_get_eap_user(struct hostapd_data *hapd, const u8 *identity,
 		     size_t identity_len, int phase2);
+
 #endif /* HOSTAPD_H */

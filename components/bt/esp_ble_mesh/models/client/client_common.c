@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2017-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2017-2025 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -20,14 +20,17 @@
 
 #define HCI_TIME_FOR_START_ADV  K_MSEC(5)   /* Three adv related hci commands may take 4 ~ 5ms */
 
-static bt_mesh_client_node_t *client_pick_node_unsafe(sys_slist_t *list, uint16_t tx_dst)
+static bt_mesh_client_node_t *client_pick_node(sys_slist_t *list, uint16_t tx_dst)
 {
     bt_mesh_client_node_t *node = NULL;
     sys_snode_t *cur = NULL;
 
     BT_DBG("ClientPickNode, Dst 0x%04x", tx_dst);
 
+    bt_mesh_list_lock();
+
     if (sys_slist_is_empty(list)) {
+        bt_mesh_list_unlock();
         BT_DBG("ListEmpty");
         return NULL;
     }
@@ -36,58 +39,28 @@ static bt_mesh_client_node_t *client_pick_node_unsafe(sys_slist_t *list, uint16_
          cur != NULL; cur = sys_slist_peek_next(cur)) {
         node = (bt_mesh_client_node_t *)cur;
         if (node->ctx.addr == tx_dst) {
+            bt_mesh_list_unlock();
             BT_DBG("ListNodeFound");
             return node;
         }
     }
 
+    bt_mesh_list_unlock();
+
     BT_DBG("ListNodeNotFound");
     return NULL;
 }
 
-static bt_mesh_client_node_t *client_pick_node(sys_slist_t *list, uint16_t tx_dst)
-{
-    bt_mesh_client_node_t *node = NULL;
-
-    bt_mesh_list_lock();
-    node = client_pick_node_unsafe(list, tx_dst);
-    bt_mesh_list_unlock();
-
-    return node;
-}
-
-static void client_publish_msg(bt_mesh_client_user_data_t *cli, bool need_pub,
-                               bt_mesh_client_publish_status_t *publish,
-                               uint32_t opcode, struct bt_mesh_model *model,
-                               struct bt_mesh_msg_ctx *ctx,
-                               struct net_buf_simple *buf)
-{
-    if (!cli->publish_status) {
-        return;
-    }
-    if (publish) {
-        *publish = cli->publish_status;
-    }
-    if (need_pub) {
-        cli->publish_status(opcode, model, ctx, buf);
-    }
-}
-
-static bt_mesh_client_node_t *client_recv_publish_msg(struct bt_mesh_model *model,
-                                                      struct bt_mesh_msg_ctx *ctx,
-                                                      struct net_buf_simple *buf,
-                                                      bool need_pub,
-                                                      bt_mesh_client_publish_status_t *publish)
+bt_mesh_client_node_t *bt_mesh_is_client_recv_publish_msg(struct bt_mesh_model *model,
+                                                          struct bt_mesh_msg_ctx *ctx,
+                                                          struct net_buf_simple *buf,
+                                                          bool need_pub)
 {
     bt_mesh_client_internal_data_t *data = NULL;
     bt_mesh_client_user_data_t *cli = NULL;
     bt_mesh_client_node_t *node = NULL;
 
     BT_DBG("ClientRecvPublishMsg");
-
-    if (publish) {
-        *publish = NULL;
-    }
 
     if (!model || !ctx || !buf) {
         BT_ERR("%s, Invalid parameter", __func__);
@@ -109,7 +82,9 @@ static bt_mesh_client_node_t *client_recv_publish_msg(struct bt_mesh_model *mode
      */
     if (!BLE_MESH_ADDR_IS_UNICAST(ctx->recv_dst)) {
         BT_DBG("MsgToNonUnicastDst");
-        client_publish_msg(cli, need_pub, publish, ctx->recv_op, model, ctx, buf);
+        if (cli->publish_status && need_pub) {
+            cli->publish_status(ctx->recv_op, model, ctx, buf);
+        }
         return NULL;
     }
 
@@ -124,48 +99,31 @@ static bt_mesh_client_node_t *client_recv_publish_msg(struct bt_mesh_model *mode
         return NULL;
     }
 
-    bt_mesh_list_lock();
-
-    node = client_pick_node_unsafe(&data->queue, ctx->addr);
-    if (node == NULL) {
-        bt_mesh_list_unlock();
+    if ((node = client_pick_node(&data->queue, ctx->addr)) == NULL) {
         BT_DBG("MsgFromUnknownSrc");
-        client_publish_msg(cli, need_pub, publish, ctx->recv_op, model, ctx, buf);
+        if (cli->publish_status && need_pub) {
+            cli->publish_status(ctx->recv_op, model, ctx, buf);
+        }
         return NULL;
     }
 
     if (node->op_pending != ctx->recv_op) {
-        bt_mesh_list_unlock();
         BT_DBG("MsgWithUnknownOp");
-        client_publish_msg(cli, need_pub, publish, ctx->recv_op, model, ctx, buf);
+        if (cli->publish_status && need_pub) {
+            cli->publish_status(ctx->recv_op, model, ctx, buf);
+        }
         return NULL;
     }
 
     if (k_delayed_work_remaining_get(&node->timer) == 0) {
-        bt_mesh_list_unlock();
         BT_DBG("MsgWithTimerExpired");
-        client_publish_msg(cli, need_pub, publish, ctx->recv_op, model, ctx, buf);
+        if (cli->publish_status && need_pub) {
+            cli->publish_status(ctx->recv_op, model, ctx, buf);
+        }
         return NULL;
     }
 
-    bt_mesh_list_unlock();
-
     return node;
-}
-
-bt_mesh_client_node_t *bt_mesh_is_client_recv_publish_msg(struct bt_mesh_model *model,
-                                                          struct bt_mesh_msg_ctx *ctx,
-                                                          struct net_buf_simple *buf,
-                                                          bool need_pub)
-{
-    return client_recv_publish_msg(model, ctx, buf, need_pub, NULL);
-}
-
-bt_mesh_client_node_t *bt_mesh_is_client_recv_publish_msg_deferred(
-    struct bt_mesh_model *model, struct bt_mesh_msg_ctx *ctx,
-    struct net_buf_simple *buf, bt_mesh_client_publish_status_t *publish)
-{
-    return client_recv_publish_msg(model, ctx, buf, false, publish);
 }
 
 static uint32_t client_get_status_op(const bt_mesh_client_op_pair_t *op_pair,
@@ -194,8 +152,7 @@ static uint32_t client_get_status_op(const bt_mesh_client_op_pair_t *op_pair,
 
 static int32_t client_get_adv_duration(struct bt_mesh_msg_ctx *ctx)
 {
-    int32_t duration = 0;
-    uint16_t adv_int = 0;
+    uint16_t duration = 0, adv_int = 0;
     uint8_t xmit = 0;
 
     /* Initialize with network transmission */
@@ -215,9 +172,9 @@ static int32_t client_get_adv_duration(struct bt_mesh_msg_ctx *ctx)
     adv_int = BLE_MESH_TRANSMIT_INT(xmit);
     duration = (BLE_MESH_TRANSMIT_COUNT(xmit) + 1) * (adv_int + 10);
 
-    BT_DBG("Duration %ld", duration);
+    BT_DBG("Duration %ld", (int32_t)duration);
 
-    return duration;
+    return (int32_t)duration;
 }
 
 static int32_t client_calc_timeout(struct bt_mesh_msg_ctx *ctx,
@@ -253,7 +210,6 @@ static int32_t client_calc_timeout(struct bt_mesh_msg_ctx *ctx,
     mic_size = (need_seg && ctx->send_szmic == BLE_MESH_SEG_SZMIC_LONG &&
                 net_buf_simple_tailroom(msg) >= BLE_MESH_MIC_LONG) ?
                 BLE_MESH_MIC_LONG : BLE_MESH_MIC_SHORT;
-    ARG_UNUSED(mic_size);
 
     BT_DBG("NeedSeg %u MicSize %u", need_seg, mic_size);
 
@@ -267,11 +223,11 @@ static int32_t client_calc_timeout(struct bt_mesh_msg_ctx *ctx,
 #if CONFIG_BLE_MESH_LONG_PACKET
         if (ctx->enh.long_pkt_cfg &&
             msg->len > BLE_MESH_TX_SDU_MAX) {
-            seg_count = DIV_ROUND_UP(msg->len, BLE_MESH_EXT_APP_SEG_SDU_MAX);
+            seg_count = (msg->len + mic_size - 1) / BLE_MESH_EXT_APP_SEG_SDU_MAX + 1U;
         } else
 #endif
         {
-            seg_count = DIV_ROUND_UP(msg->len, BLE_MESH_APP_SEG_SDU_MAX);
+            seg_count = (msg->len + mic_size - 1) / 12U + 1U;
         }
 
         duration = client_get_adv_duration(ctx);
@@ -316,8 +272,9 @@ static void msg_send_start(uint16_t duration, int err, void *cb_data)
     BT_DBG("MsgSendStart, Duration %u Err %d", duration, err);
 
     if (err) {
-        k_delayed_work_free(&node->timer);
-        bt_mesh_client_free_node(node);
+        if (!k_delayed_work_free(&node->timer)) {
+            bt_mesh_client_free_node(node);
+        }
         return;
     }
 

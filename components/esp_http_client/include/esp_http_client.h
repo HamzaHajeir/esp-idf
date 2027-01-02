@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2015-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2015-2025 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -9,9 +9,7 @@
 
 #include "freertos/FreeRTOS.h"
 #include "sdkconfig.h"
-#include <stdint.h>
 #include "esp_err.h"
-#include "esp_key_config.h"
 #include <sys/socket.h>
 
 #ifdef __cplusplus
@@ -35,18 +33,14 @@ struct esp_transport_item_t;
  * @brief   HTTP Client events id
  */
 typedef enum {
-    HTTP_EVENT_ERROR = 0,       /*!< This event occurs when there are any errors during execution.
-                                     error holds the esp_err_t the failing call returns. data is the
-                                     transport's esp_tls_error_handle_t (NULL when no transport was
-                                     selected yet) with what the transport recorded: last_error, and
-                                     the TLS detail in esp_tls_error_code and esp_tls_flags */
+    HTTP_EVENT_ERROR = 0,       /*!< This event occurs when there are any errors during execution */
     HTTP_EVENT_ON_CONNECTED,    /*!< Once the HTTP has been connected to the server, no data exchange has been performed */
     HTTP_EVENT_HEADERS_SENT,     /*!< After sending all the headers to the server */
     HTTP_EVENT_HEADER_SENT = HTTP_EVENT_HEADERS_SENT, /*!< This header has been kept for backward compatibility
                                                            and will be deprecated in future versions esp-idf */
-    HTTP_EVENT_ON_HEADER,       /*!< Occurs when receiving each header sent from the server, interim (1xx) responses included */
+    HTTP_EVENT_ON_HEADER,       /*!< Occurs when receiving each header sent from the server */
     HTTP_EVENT_ON_HEADERS_COMPLETE, /*!< Occurs when all headers are received on the client side */
-    HTTP_EVENT_ON_STATUS_CODE,  /*!< Occurs when receiving the HTTP status code from the server, not for interim (1xx) responses */
+    HTTP_EVENT_ON_STATUS_CODE,  /*!< Occurs when receiving the HTTP status code from the server */
     HTTP_EVENT_ON_DATA,         /*!< Occurs when receiving data from the server, possibly multiple portions of the packet */
     HTTP_EVENT_ON_FINISH,       /*!< Occurs when complete data is received */
     HTTP_EVENT_DISCONNECTED,    /*!< The connection has been disconnected */
@@ -59,15 +53,11 @@ typedef enum {
 typedef struct esp_http_client_event {
     esp_http_client_event_id_t event_id;    /*!< event_id, to know the cause of the event */
     esp_http_client_handle_t client;        /*!< esp_http_client_handle_t context */
-    void *data;                             /*!< data of the event, see the event_id description */
+    void *data;                             /*!< data of the event */
     int data_len;                           /*!< data length of data */
     void *user_data;                        /*!< user_data context, from esp_http_client_config_t user_data */
     char *header_key;                       /*!< For HTTP_EVENT_ON_HEADER event_id, it's store current http header key */
     char *header_value;                     /*!< For HTTP_EVENT_ON_HEADER event_id, it's store current http header value */
-    esp_err_t error;                        /*!< For HTTP_EVENT_ERROR: the esp_err_t the failing call returns: an ESP_ERR_HTTP_* code,
-                                                 ESP_FAIL where the call reports a plain failure (for example a failed POST body write),
-                                                 or the esp_err_t of a failed connect or prepare (ESP_ERR_INVALID_ARG,
-                                                 ESP_ERR_INVALID_STATE, ESP_ERR_NO_MEM). ESP_OK for every other event */
 } esp_http_client_event_t;
 
 /**
@@ -187,13 +177,13 @@ typedef enum {
  */
 typedef struct {
     const char                  *url;                /*!< HTTP URL, the information on the URL is most important, it overrides the other fields below, if any */
-    const char                  *host;               /*!< Domain or IP as string. Must not contain CR or LF */
+    const char                  *host;               /*!< Domain or IP as string */
     int                         port;                /*!< Port to connect, default depend on esp_http_client_transport_t (80 or 443) */
     const char                  *username;           /*!< Using for Http authentication */
     const char                  *password;           /*!< Using for Http authentication */
     esp_http_client_auth_type_t auth_type;           /*!< Http authentication type, see `esp_http_client_auth_type_t` */
-    const char                  *path;               /*!< HTTP Path, if not set, default is `/`. Must not contain CR or LF */
-    const char                  *query;              /*!< HTTP query. Must not contain CR or LF */
+    const char                  *path;               /*!< HTTP Path, if not set, default is `/` */
+    const char                  *query;              /*!< HTTP query */
     union {
         const char              *cert_pem;           /*!< SSL server certification, PEM format as string, if the client requires to verify server */
         const char              *cert_der;           /*!< SSL server certification, DER format as binary, if the client requires to verify server */
@@ -210,7 +200,6 @@ typedef struct {
                                                      DER Certificate - Length of the buffer pointed to by client_cert_der. Should be the length of the certificate. */
     const char                  *client_key_pem;     /*!< SSL client key, PEM format as string, if the server requires to verify client */
     size_t                      client_key_len;      /*!< Length of the buffer pointed to by client_key_pem. May be 0 for null-terminated pem */
-    const esp_key_config_t      *client_key;         /*!< Unified client key configuration. Takes precedence over client_key_pem when set */
     const char                  *client_key_password;      /*!< Client key decryption password string */
     size_t                      client_key_password_len;   /*!< String length of the password pointed to by client_key_password */
     esp_http_client_proto_ver_t tls_version;         /*!< TLS protocol version of the connection, e.g., TLS 1.2, TLS 1.3 (default - no preference) */
@@ -226,7 +215,6 @@ typedef struct {
     bool                        disable_auto_redirect;    /*!< Disable HTTP automatic redirects */
     int                         max_redirection_count;    /*!< Max number of redirections on receiving HTTP redirect status code, using default value if zero*/
     int                         max_authorization_retries;    /*!< Max connection retries on receiving HTTP unauthorized status code, using default value if zero. Disables authorization retry if -1*/
-    int                         max_interim_responses;    /*!< Max number of interim (1xx) responses accepted before the final response of a request, using default value (10) if zero. A negative value rejects any interim response */
     http_event_handle_cb        event_handler;             /*!< HTTP Event Handle */
     esp_http_client_transport_t transport_type;           /*!< HTTP transport type, see `esp_http_client_transport_t` */
     int                         buffer_size;              /*!< HTTP receive buffer size */
@@ -248,14 +236,9 @@ typedef struct {
 #if CONFIG_ESP_HTTP_CLIENT_ENABLE_HTTPS
     const char                  **alpn_protos;       /*!< Application protocols required for HTTP2. If HTTP2/ALPN support is required, a list of protocols that should be negotiated. The format is length followed by protocol
                                                      name. For the most common cases the following is ok: const char **alpn_protos = { "h2", NULL }; - where 'h2' is the protocol name */
-    const int                   *ciphersuites_list;  /*!< Pointer to a zero-terminated array of IANA identifiers of TLS ciphersuites.
-                                                          The array is not copied. It must stay valid until the client is cleaned up.
-                                                          Please check the list validity by esp_tls_get_ciphersuites_list() API.
-                                                          NULL keeps the default ciphersuites. */
-    const uint16_t              *groups_list;        /*!< Pointer to a zero-terminated array of IANA identifiers of TLS supported groups,
-                                                          the named groups that are used for key exchange. The array is not copied. It must
-                                                          stay valid until the client is cleaned up. Please check the list validity by
-                                                          esp_tls_get_supported_groups_list() API. NULL keeps the default groups. */
+#endif
+#if CONFIG_ESP_TLS_USE_SECURE_ELEMENT
+    bool use_secure_element;                /*!< Enable this option to use secure element */
 #endif
 #if CONFIG_ESP_TLS_USE_DS_PERIPHERAL
     void *ds_data;                          /*!< Pointer for digital signature peripheral context, see ESP-TLS Documentation for more details */
@@ -279,7 +262,6 @@ typedef struct {
 typedef enum {
     /* 2xx - Success */
     HttpStatus_Ok                = 200,
-    HttpStatus_NoContent         = 204,
     HttpStatus_PartialContent    = 206,
 
     /* 3xx - Redirection */
@@ -315,8 +297,6 @@ typedef enum {
 #define ESP_ERR_HTTP_RANGE_NOT_SATISFIABLE (ESP_ERR_HTTP_BASE + 10) /*!< HTTP 416 Range Not Satisfiable, requested range in header is incorrect */
 #define ESP_ERR_HTTP_READ_TIMEOUT       (ESP_ERR_HTTP_BASE + 11)    /*!< HTTP data read timeout */
 #define ESP_ERR_HTTP_INCOMPLETE_DATA    (ESP_ERR_HTTP_BASE + 12)    /*!< Incomplete data received, less than Content-Length or last chunk */
-#define ESP_ERR_HTTP_REDIRECT_DOWNGRADE (ESP_ERR_HTTP_BASE + 13)   /*!< HTTPS origin redirected to a non-HTTPS scheme (downgrade blocked) */
-#define ESP_ERR_HTTP_HEADER_TOO_LONG    (ESP_ERR_HTTP_BASE + 14)   /*!< A single request header is larger than buffer_size_tx and cannot be sent (only when CONFIG_ESP_HTTP_CLIENT_STRICT_HEADER_BUFFER is enabled) */
 
 /**
  * @brief      Start a HTTP session
@@ -387,15 +367,11 @@ esp_err_t esp_http_client_prepare(esp_http_client_handle_t client);
  *  - ESP_OK on successful
  *  - ESP_FAIL on error
  *  - ESP_ERR_HTTP_WRITE_DATA if write operation fails
- *  - ESP_ERR_HTTP_HEADER_TOO_LONG if a single request header is larger than buffer_size_tx
- *    (only when CONFIG_ESP_HTTP_CLIENT_STRICT_HEADER_BUFFER is enabled)
  */
 esp_err_t esp_http_client_request_send(esp_http_client_handle_t client, int write_len);
 
 /**
  * @brief       Cancel an ongoing HTTP request. This API closes the current socket and opens a new socket with the same esp_http_client context.
- *
- * @note        Do not call this from the client's own event handler.
  *
  * @param       client  The esp_http_client handle
  * @return
@@ -451,12 +427,8 @@ int esp_http_client_get_post_field(esp_http_client_handle_t client, char **data)
  * @param[in]  key     The header key
  * @param[in]  value   The header value
  *
- * @note       A key or value that contains CR or LF is refused, because it would end
- *             the header line early and let the rest be read as another header.
- *
  * @return
  *  - ESP_OK
- *  - ESP_ERR_INVALID_ARG: client or key is NULL, or the key or value contains CR or LF
  *  - ESP_FAIL
  */
 esp_err_t esp_http_client_set_header(esp_http_client_handle_t client, const char *key, const char *value);
@@ -472,36 +444,10 @@ esp_err_t esp_http_client_set_header(esp_http_client_handle_t client, const char
  * @param[out] value   The header value
  *
  * @return
- *     - ESP_OK: Header found
- *     - ESP_ERR_INVALID_ARG: Invalid arguments
- *     - ESP_ERR_NOT_FOUND: Header not found
+ *     - ESP_OK
+ *     - ESP_FAIL
  */
 esp_err_t esp_http_client_get_header(esp_http_client_handle_t client, const char *key, char **value);
-
-#if CONFIG_ESP_HTTP_CLIENT_SAVE_RESPONSE_HEADERS || __DOXYGEN__
-/**
- * @brief Get a response header value by key
- *        The value parameter will be set to NULL if there is no header which is same as
- *        the key specified, otherwise the address of header value will be assigned to value parameter.
- *        This function must be called after `esp_http_client_init`.
- *
- * @note Limitations:
- *       - Only first CONFIG_ESP_HTTP_CLIENT_MAX_SAVED_RESPONSE_HEADERS (default: 10) headers are saved
- *       - Headers exceeding CONFIG_ESP_HTTP_CLIENT_MAX_RESPONSE_HEADER_SIZE (default: 128) bytes are discarded
- *       - Multi-value headers (e.g., Set-Cookie) only retain the last value
- *       - Headers are case-insensitive for lookup but case-preserving for storage
- *
- * @param[in]  client  The esp_http_client handle
- * @param[in]  key     The header key
- * @param[out] value   Pointer to store the header value. This pointer should not be freed by the user.
- *
- * @return
- *     - ESP_OK: Header found
- *     - ESP_ERR_INVALID_ARG: Invalid arguments
- *     - ESP_ERR_NOT_FOUND: Header not found
- */
-esp_err_t esp_http_client_get_response_header(esp_http_client_handle_t client, const char *key, char **value);
-#endif // CONFIG_ESP_HTTP_CLIENT_SAVE_RESPONSE_HEADERS || __DOXYGEN__
 
 /**
  * @brief      Get http request username.
@@ -600,18 +546,6 @@ esp_err_t esp_http_client_get_user_data(esp_http_client_handle_t client, void **
 esp_err_t esp_http_client_set_user_data(esp_http_client_handle_t client, void *data);
 
 /**
- * @brief      Set the event handler for the client
- *
- * @param[in]  client  The esp_http_client handle
- * @param[in]  event_handler     The event handler
- *
- * @return
- *     - ESP_OK
- *     - ESP_ERR_INVALID_ARG
- */
-esp_err_t esp_http_client_set_event_handler(esp_http_client_handle_t client, http_event_handle_cb event_handler);
-
-/**
  * @brief      Get HTTP client session errno
  *
  * @param[in]  client  The esp_http_client handle
@@ -691,10 +625,6 @@ esp_err_t esp_http_client_delete_all_headers(esp_http_client_handle_t client);
  *
  * @param[in]  client     The esp_http_client handle
  * @param[in]  write_len  HTTP Content length need to write to the server
- *                        - If write_len >= 0: Sets Content-Length header with the specified value; use esp_http_client_write() for the body.
- *                        - If write_len = -1: Enables chunked transfer encoding (Transfer-Encoding: chunked); use
- *                          esp_http_client_chunk_write_begin() / esp_http_client_write() / esp_http_client_chunk_write_end() for each chunk.
- *                          Pass last_chunk=true in esp_http_client_chunk_write_end() for the final chunk to send the terminator.
  *
  * @return
  *  - ESP_OK
@@ -706,55 +636,15 @@ esp_err_t esp_http_client_open(esp_http_client_handle_t client, int write_len);
 /**
  * @brief     This function will write data to the HTTP connection previously opened by esp_http_client_open()
  *
- * @param[in]  client  The esp_http_client handle (must not be NULL)
- * @param      buffer  The buffer (may be NULL only if len is 0)
- * @param[in]  len     Length of data to write. Value must not be larger than write_len passed to esp_http_client_open()
+ * @param[in]  client  The esp_http_client handle
+ * @param      buffer  The buffer
+ * @param[in]  len     This value must not be larger than the write_len parameter provided to esp_http_client_open()
  *
  * @return
  *     - (-1) if any errors
- *     - Length of data written on success
- *
- * @note      When esp_http_client_open() was called with write_len = -1 (chunked encoding), wrap each chunk with
- *            esp_http_client_chunk_write_begin() and esp_http_client_chunk_write_end(). Pass last_chunk=true in
- *            esp_http_client_chunk_write_end() for the final chunk.
+ *     - Length of data written
  */
 int esp_http_client_write(esp_http_client_handle_t client, const char *buffer, int len);
-
-/**
- * @brief     Begin writing a chunk in chunked transfer encoding mode.
- *
- * Sends the chunk header (<hex-size>\\r\\n) per RFC 7230. After this call, use esp_http_client_write()
- * to send the chunk body data, then call esp_http_client_chunk_write_end() to finish the chunk.
- * For normal (non-chunked) write operations this API is not used.
- *
- * @pre Transfer-Encoding: chunked header must be set and esp_http_client_open() called with write_len = -1.
- *
- * @param[in]  client  The esp_http_client handle (must not be NULL)
- * @param[in]  len     Length of the chunk body that will follow (must be > 0)
- *
- * @return
- *     - 0 on success
- *     - -1 on failure (NULL client, invalid state, len <= 0, or transport write error)
- */
-int esp_http_client_chunk_write_begin(esp_http_client_handle_t client, const int len);
-
-/**
- * @brief     End writing a chunk in chunked transfer encoding mode.
- *
- * Sends the chunk trailer (\\r\\n) per RFC 7230 to complete a chunk started by esp_http_client_chunk_write_begin().
- * When last_chunk is true, also sends the final terminator (0\\r\\n\\r\\n) to signal end of chunked body.
- * For normal (non-chunked) write operations this API is not used.
- *
- * @pre A chunk must have been started with esp_http_client_chunk_write_begin().
- *
- * @param[in]  client      The esp_http_client handle (must not be NULL)
- * @param[in]  last_chunk  If true, sends the final chunk terminator (0\\r\\n\\r\\n) after the chunk trailer
- *
- * @return
- *     - 0 on success
- *     - -1 on failure (NULL client, invalid state, or transport write error)
- */
-int esp_http_client_chunk_write_end(esp_http_client_handle_t client, bool last_chunk);
 
 /**
  * @brief      This function need to call after esp_http_client_open, it will read from http stream, process all receive headers
@@ -763,21 +653,9 @@ int esp_http_client_chunk_write_end(esp_http_client_handle_t client, bool last_c
  *
  * @return
  *     - (0) if stream doesn't contain content-length header, or chunked encoding (checked by `esp_http_client_is_chunked_response`)
- *     - (0) if the status is 204 No Content or 304 Not Modified and the request is not HEAD,
- *       because no body follows. `esp_http_client_get_content_length()` still reports the
- *       Content-Length header value.
  *     - (-1: ESP_FAIL) if any errors
  *     - (-ESP_ERR_HTTP_EAGAIN = -0x7007) if call is timed-out before any data was ready
- *     - Download data length defined by content-length header. For a response to a HEAD
- *       request, with any status, this is the length that the server declares for the
- *       resource. No body follows, and `esp_http_client_read()` returns 0.
- *
- * @note       Interim (1xx) responses other than 101 are skipped: their headers are
- *             reported as HTTP_EVENT_ON_HEADER, and the call returns with the final
- *             response. A request with `Expect: 100-continue` must therefore send its
- *             body without waiting for the 100. The call fails after more than
- *             `max_interim_responses` interim responses, or if an interim response
- *             closes the connection (HTTP/1.0 or `Connection: close`).
+ *     - Download data length defined by content-length header
  */
 int64_t esp_http_client_fetch_headers(esp_http_client_handle_t client);
 
@@ -820,12 +698,6 @@ int esp_http_client_get_status_code(esp_http_client_handle_t client);
  * @brief      Get http response content length (from header Content-Length)
  *             the valid value if this function invoke after `esp_http_client_perform`
  *
- * @note       A response to a HEAD request, a 204 No Content and a 304 Not Modified
- *             carry no body, although the server can still send a Content-Length
- *             header. This function reports the declared value, but
- *             `esp_http_client_read()` returns 0 at once for such a response. Check
- *             the status code and the request method before you read that many bytes.
- *
  * @param[in]  client  The esp_http_client handle
  *
  * @return
@@ -861,19 +733,6 @@ int64_t esp_http_client_get_content_range(esp_http_client_handle_t client);
 esp_err_t esp_http_client_close(esp_http_client_handle_t client);
 
 /**
- * @brief      Clear cached response buffer (e.g. data received during fetch headers).
- *             Use this when reusing the same client handle for a new request after
- *             closing the connection, so the next request does not see stale data.
- *
- * @param[in]  client  The esp_http_client handle
- *
- * @return
- *     - ESP_OK
- *     - ESP_ERR_INVALID_ARG if client is NULL
- */
-esp_err_t esp_http_client_clear_response_buffer(esp_http_client_handle_t client);
-
-/**
  * @brief      This function must be the last function to call for an session.
  *             It is the opposite of the esp_http_client_init function and must be called with the same handle as input that a esp_http_client_init call returned.
  *             This might close all connections this handle has used and possibly has kept open until now.
@@ -904,17 +763,6 @@ esp_http_client_transport_t esp_http_client_get_transport_type(esp_http_client_h
  *             When received the 30x code from the server, the client stores the redirect URL provided by the server.
  *             This function will set the current URL to redirect to enable client to execute the redirection request.
  *             When `disable_auto_redirect` is set, the client will not call this function but the event `HTTP_EVENT_REDIRECT` will be dispatched giving the user control over the redirection event.
- *
- * @note       A 303 See Other is followed with a GET and no body (RFC 9110, section 15.4.4).
- *             These content headers are removed with the body (RFC 9110, section 15.4, item 5,
- *             and RFC 9530), whether the client or the app set them: Content-Encoding,
- *             Content-Language, Content-Location, Content-Type, Content-Length, Digest,
- *             Content-Digest, Repr-Digest and Last-Modified. Other headers are kept.
- *             The method, post field and these headers are changed only when the redirect is followed.
- *             To send a request with a body on the same handle afterwards, set the method,
- *             post field and content headers again.
- *             A HEAD is the exception: it is followed with a HEAD, and its post field and
- *             headers are left as the app set them.
  *
  * @param[in]  client  The esp_http_client handle
  *
@@ -971,10 +819,6 @@ esp_err_t esp_http_client_add_auth(esp_http_client_handle_t client);
 
 /**
  * @brief      Checks if entire data in the response has been read without any error.
- *
- * @note       A response to a HEAD request, a 204 No Content and a 304 Not Modified
- *             carry no body, so this function returns true for them after the
- *             headers are read, even if the server sent a Content-Length header.
  *
  * @param[in]  client   The esp_http_client handle
  *
@@ -1057,17 +901,6 @@ esp_http_state_t esp_http_client_get_state(esp_http_client_handle_t client);
  * @return     true if persistent connection is supported, false otherwise
  */
 bool esp_http_client_is_persistent_connection(esp_http_client_handle_t client);
-
-/**
- * @brief       Get the socket from the underlying transport
- *
- * @param client The HTTP client handle
- *
- * @return
- *     - -1 if the client is NULL or the transport is not initialized
- *     - The socket file descriptor if successful
- */
-int esp_http_client_get_socket(esp_http_client_handle_t client);
 
 #ifdef __cplusplus
 }

@@ -18,8 +18,8 @@
  ***************************************/
 
 /* Functions */
-rom_spi_flash_disable_cache = 0x40000204;
-rom_spi_flash_restore_cache = 0x40000208;
+spi_flash_disable_cache = 0x40000204;
+spi_flash_restore_cache = 0x40000208;
 spi_flash_cache_enabled = 0x4000020c;
 spi_flash_enable_cache = 0x40000210;
 esp_enable_cache_flash_wrap = 0x40000214;
@@ -32,11 +32,11 @@ esp_enable_cache_flash_wrap = 0x40000214;
 /* Functions */
 spi_flash_mmap_os_func_set = 0x40000218;
 spi_flash_mmap_page_num_init = 0x4000021c;
-rom_spi_flash_mmap = 0x40000220;
-rom_spi_flash_mmap_pages = 0x40000224;
-rom_spi_flash_munmap = 0x40000228;
+spi_flash_mmap = 0x40000220;
+spi_flash_mmap_pages = 0x40000224;
+spi_flash_munmap = 0x40000228;
 spi_flash_mmap_dump = 0x4000022c;
-PROVIDE( spi_flash_check_and_flush_cache = 0x40000230 );
+spi_flash_check_and_flush_cache = 0x40000230;
 spi_flash_mmap_get_free_pages = 0x40000234;
 PROVIDE(spi_flash_cache2phys = 0x40000238); /* patched when XIP */
 PROVIDE(spi_flash_phys2cache = 0x4000023c); /* patched when XIP */
@@ -57,11 +57,11 @@ esp_flash_set_chip_write_protect = 0x40000258;
 esp_flash_get_protectable_regions = 0x4000025c;
 esp_flash_get_protected_region = 0x40000260;
 esp_flash_set_protected_region = 0x40000264;
-PROVIDE( esp_flash_read = 0x40000268 );
+esp_flash_read = 0x40000268;
 rom_esp_flash_write = 0x4000026c;
 rom_esp_flash_write_encrypted = 0x40000270;
 esp_flash_read_encrypted = 0x40000274;
-PROVIDE( esp_flash_get_io_mode = 0x40000278 );
+esp_flash_get_io_mode = 0x40000278;
 esp_flash_set_io_mode = 0x4000027c;
 spi_flash_boot_attach = 0x40000280;
 esp_flash_read_chip_id = 0x40000284;
@@ -121,7 +121,7 @@ spi_flash_encryption = 0x4084ffdc;
 /* Functions */
 memspi_host_read_id_hs = 0x40000310;
 memspi_host_read_status_hs = 0x40000314;
-PROVIDE( memspi_host_flush_cache = 0x40000318 );
+memspi_host_flush_cache = 0x40000318;
 memspi_host_erase_chip = 0x4000031c;
 memspi_host_erase_sector = 0x40000320;
 memspi_host_erase_block = 0x40000324;

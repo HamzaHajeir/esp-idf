@@ -30,7 +30,6 @@
 #include "stack/hcidefs.h"
 #include "stack/btu.h"
 
-#include <assert.h>
 #include <stddef.h>
 #include <string.h>
 
@@ -166,10 +165,7 @@ BOOLEAN btsnd_hcic_create_conn(BD_ADDR dest, UINT16 packet_types,
 #endif
 #if (SMP_INCLUDED == TRUE && CLASSIC_BT_INCLUDED == TRUE)
     btm_acl_paging (p, dest);
-#else
-    HCI_FREE_CMD_BUF (p);
-    return (FALSE);
-#endif
+#endif  ///SMP_INCLUDED == TRUE && CLASSIC_BT_INCLUDED == TRUE
     return (TRUE);
 }
 
@@ -473,7 +469,6 @@ BOOLEAN btsnd_hcic_set_conn_encrypt (UINT16 handle, BOOLEAN enable)
     return (TRUE);
 }
 
-#if (CLASSIC_BT_INCLUDED == TRUE)
 BOOLEAN btsnd_hcic_rmt_name_req (BD_ADDR bd_addr, UINT8 page_scan_rep_mode,
                                  UINT8 page_scan_mode, UINT16 clock_offset)
 {
@@ -498,10 +493,7 @@ BOOLEAN btsnd_hcic_rmt_name_req (BD_ADDR bd_addr, UINT8 page_scan_rep_mode,
     UINT16_TO_STREAM (pp, clock_offset);
 #if (SMP_INCLUDED == TRUE && CLASSIC_BT_INCLUDED == TRUE)
     btm_acl_paging (p, bd_addr);
-#else
-    HCI_FREE_CMD_BUF (p);
-    return (FALSE);
-#endif
+#endif  ///SMP_INCLUDED == TRUE && CLASSIC_BT_INCLUDED == TRUE
     return (TRUE);
 }
 
@@ -527,7 +519,6 @@ BOOLEAN btsnd_hcic_rmt_name_req_cancel (BD_ADDR bd_addr)
     btu_hcif_send_cmd (LOCAL_BR_EDR_CONTROLLER_ID, p);
     return (TRUE);
 }
-#endif /* CLASSIC_BT_INCLUDED == TRUE */
 
 BOOLEAN btsnd_hcic_rmt_features_req (UINT16 handle)
 {
@@ -1323,34 +1314,23 @@ BOOLEAN btsnd_hcic_read_tx_power (UINT16 handle, UINT8 type)
 }
 
 BOOLEAN btsnd_hcic_host_num_xmitted_pkts (UINT8 num_handles, UINT16 *handle,
-        UINT16 *num_pkts, BT_HDR *static_buf)
+        UINT16 *num_pkts)
 {
     BT_HDR *p;
     UINT8 *pp;
     int j;
-    hci_cmd_metadata_t *metadata;
 
-    if (static_buf != NULL) {
-        p = static_buf;
-    } else if ((p = HCI_GET_CMD_BUF(1 + (num_handles * 4))) == NULL) {
+    if ((p = HCI_GET_CMD_BUF(1 + (num_handles * 4))) == NULL) {
         return (FALSE);
     }
 
-    metadata = HCI_GET_CMD_METAMSG(p);
-    if (static_buf != NULL) {
-        hci_cmd_free_cb free_cb = metadata->command_free_cb;
+    pp = (UINT8 *)(p + 1);
 
-        memset(metadata, 0, offsetof(hci_cmd_metadata_t, command));
-        metadata->command_free_cb = free_cb;
-        assert(metadata->command_free_cb != NULL);
-    }
-
-    metadata->flags_src = HCI_CMD_MSG_F_SRC_NOACK;
-    p->layer_specific = HCI_CMD_BUF_TYPE_METADATA;
     p->len    = HCIC_PREAMBLE_SIZE + 1 + (num_handles * 4);
     p->offset = 0;
 
-    pp = (UINT8 *)(p + 1);
+    hci_cmd_metadata_t *metadata = HCI_GET_CMD_METAMSG(p);
+    metadata->flags_src |= HCI_CMD_MSG_F_SRC_NOACK;
 
     UINT16_TO_STREAM (pp, HCI_HOST_NUM_PACKETS_DONE);
     UINT8_TO_STREAM  (pp, p->len - HCIC_PREAMBLE_SIZE);
@@ -1390,7 +1370,7 @@ BOOLEAN btsnd_hcic_write_link_super_tout (UINT8 local_controller_id, UINT16 hand
     return (TRUE);
 }
 
-BOOLEAN btsnd_hcic_write_cur_iac_lap (UINT8 num_cur_iac, const LAP *iac_lap)
+BOOLEAN btsnd_hcic_write_cur_iac_lap (UINT8 num_cur_iac, LAP *const iac_lap)
 {
     BT_HDR *p;
     UINT8 *pp;
@@ -1452,11 +1432,11 @@ BOOLEAN btsnd_hcic_sniff_sub_rate(UINT16 handle, UINT16 max_lat,
 #endif /* BTM_SSR_INCLUDED */
 
 /**** Extended Inquiry Response Commands ****/
-BOOLEAN btsnd_hcic_write_ext_inquiry_response (BT_HDR *buffer, UINT8 fec_req)
+void btsnd_hcic_write_ext_inquiry_response (BT_HDR *buffer, UINT8 fec_req)
 {
     BT_HDR *p;
     if ((p = HCI_GET_CMD_BUF(HCIC_PARAM_SIZE_EXT_INQ_RESP)) == NULL) {
-        return (FALSE);
+        return;
     }
 
     UINT8 *pp = (UINT8 *)(p + 1);
@@ -1471,7 +1451,6 @@ BOOLEAN btsnd_hcic_write_ext_inquiry_response (BT_HDR *buffer, UINT8 fec_req)
     memcpy(pp, buffer->data + 4, p->len - 4);
 
     btu_hcif_send_cmd (LOCAL_BR_EDR_CONTROLLER_ID,  p);
-    return (TRUE);
 }
 
 BOOLEAN btsnd_hcic_io_cap_req_reply (BD_ADDR bd_addr, UINT8 capability,
@@ -1688,28 +1667,6 @@ BOOLEAN btsnd_hcic_read_inq_tx_power (void)
 
     UINT16_TO_STREAM (pp, HCI_READ_INQ_TX_POWER_LEVEL);
     UINT8_TO_STREAM  (pp, HCIC_PARAM_SIZE_R_TX_POWER);
-
-    btu_hcif_send_cmd (LOCAL_BR_EDR_CONTROLLER_ID,  p);
-    return (TRUE);
-}
-
-BOOLEAN btsnd_hcic_write_inq_tx_power (INT8 tx_power)
-{
-    BT_HDR *p;
-    UINT8 *pp;
-
-    if ((p = HCI_GET_CMD_BUF(HCIC_PARAM_SIZE_W_INQ_TX_POWER)) == NULL) {
-        return (FALSE);
-    }
-
-    pp = (UINT8 *)(p + 1);
-
-    p->len    = HCIC_PREAMBLE_SIZE + HCIC_PARAM_SIZE_W_INQ_TX_POWER;
-    p->offset = 0;
-
-    UINT16_TO_STREAM (pp, HCI_WRITE_INQ_TX_POWER_LEVEL);
-    UINT8_TO_STREAM  (pp, HCIC_PARAM_SIZE_W_INQ_TX_POWER);
-    INT8_TO_STREAM   (pp, tx_power);
 
     btu_hcif_send_cmd (LOCAL_BR_EDR_CONTROLLER_ID,  p);
     return (TRUE);
@@ -1954,6 +1911,7 @@ BOOLEAN btsnd_hcic_set_afh_channels (AFH_CHANNELS channels)
     return (TRUE);
 }
 
+#if (ENC_KEY_SIZE_CTRL_MODE == ENC_KEY_SIZE_CTRL_MODE_STD)
 BOOLEAN btsnd_hcic_set_min_enc_key_size (UINT8 size)
 {
     BT_HDR *p;
@@ -1976,5 +1934,6 @@ BOOLEAN btsnd_hcic_set_min_enc_key_size (UINT8 size)
     btu_hcif_send_cmd (LOCAL_BR_EDR_CONTROLLER_ID,  p);
     return (TRUE);
 }
+#endif
 
 #endif /// CLASSIC_BT_INCLUDED == TRUE

@@ -70,10 +70,7 @@ static bta_hf_ct_plc_t *bta_hf_ct_plc_ptr;
 #define BTA_HF_H2_HEADER_SN1_BIT_OFFSET1    14
 #define BTA_HF_H2_HEADER_SN1_BIT_OFFSET2    15
 
-#define BTA_HF_H2_HEADER_SYNC_WORD_CHECK(p) \
-    (((((UINT16)(((UINT8 *)(p))[0])) | (((UINT16)(((UINT8 *)(p))[1])) << 8)) & \
-    BTA_HF_H2_HEADER_SYNC_WORD_MASK) == \
-    BTA_HF_H2_HEADER_SYNC_WORD)
+#define BTA_HF_H2_HEADER_SYNC_WORD_CHECK(p)         ((*((uint16_t *)p) & BTA_HF_H2_HEADER_SYNC_WORD_MASK) == BTA_HF_H2_HEADER_SYNC_WORD)
 
 /* BTA-AG-CO control block to map bdaddr to BTA handle */
 typedef struct
@@ -107,7 +104,6 @@ static bta_ag_co_cb_t *bta_ag_co_cb_ptr;
 
 static UINT8 hf_air_mode = BTM_SCO_AIR_MODE_UNKNOWN;
 static UINT8 hf_inout_pkt_size = 0;
-static UINT16 hf_sco_co_owner_idx = BTM_INVALID_SCO_INDEX;
 
 /* =========================================================================
 *                   AG pass-through mode handle
@@ -158,7 +154,7 @@ void bta_ag_ci_rx_write(UINT16 handle, char *p_data, UINT16 len)
             p_buf->hdr.event = BTA_AG_CI_RX_WRITE_EVT;
             p_buf->hdr.layer_specific = handle;
             p_data_area = (char *)(p_buf+1);        /* Point to data area after header */
-            memcpy(p_data_area, p_data, len);
+            strncpy(p_data_area, p_data, len);
             p_data_area[len] = 0;
             bta_sys_sendmsg(p_buf);
         } else {
@@ -294,28 +290,25 @@ static void bta_ag_decode_msbc_frame(UINT8 **data, UINT8 *length, BOOLEAN is_bad
 {
     OI_STATUS status;
     const OI_BYTE *zero_signal_frame_data;
-    OI_UINT32 frame_len = *length;
-    OI_UINT32 zero_signal_frame_len = BTM_MSBC_FRAME_DATA_SIZE;
+    UINT8 zero_signal_frame_len = BTM_MSBC_FRAME_DATA_SIZE;
     UINT32 sbc_raw_data_size = HF_SBC_DEC_RAW_DATA_SIZE;
 
     if (is_bad_frame) {
         status = OI_CODEC_SBC_CHECKSUM_MISMATCH;
     } else {
         status = OI_CODEC_SBC_DecodeFrame(&bta_ag_co_cb.decoder_context, (const OI_BYTE **)data,
-                                          &frame_len,
+                                          (OI_UINT32 *)length,
                                           (OI_INT16 *)bta_ag_co_cb.decode_raw_data,
                                           (OI_UINT32 *)&sbc_raw_data_size);
-        *length = (UINT8)frame_len;
     }
 
-// PLC_INCLUDED will be set to TRUE when enabling Wideband Speech
+// PLC_INCLUDED will be set to TRUE when enabling Wide Band Speech
 #if (PLC_INCLUDED == TRUE)
     switch(status) {
         case OI_OK:
         {
             bta_hf_ct_plc.first_good_frame_found = TRUE;
             sbc_plc_good_frame(&(bta_hf_ct_plc.plc_state), (int16_t *)bta_ag_co_cb.decode_raw_data, bta_hf_ct_plc.sbc_plc_out);
-            break;
         }
 
         case OI_CODEC_SBC_NOT_ENOUGH_HEADER_DATA:
@@ -332,7 +325,7 @@ static void bta_ag_decode_msbc_frame(UINT8 **data, UINT8 *length, BOOLEAN is_bad
             zero_signal_frame_data = sbc_plc_zero_signal_frame();
             sbc_raw_data_size = HF_SBC_DEC_RAW_DATA_SIZE;
             status = OI_CODEC_SBC_DecodeFrame(&bta_ag_co_cb.decoder_context, &zero_signal_frame_data,
-                                                &zero_signal_frame_len,
+                                                (OI_UINT32 *)&zero_signal_frame_len,
                                                 (OI_INT16 *)bta_ag_co_cb.decode_raw_data,
                                                 (OI_UINT32 *)&sbc_raw_data_size);
             sbc_plc_bad_frame(&(bta_hf_ct_plc.plc_state), bta_ag_co_cb.decode_raw_data, bta_hf_ct_plc.sbc_plc_out);
@@ -435,10 +428,9 @@ tBTA_HFP_SCO_ROUTE_TYPE bta_ag_sco_co_init(UINT32 rx_bw, UINT32 tx_bw, tBTA_HFP_
 ** Returns          void
 **
 *******************************************************************************/
-void bta_ag_sco_co_open(UINT16 sco_idx, tBTM_SCO_AIR_MODE_TYPE air_mode, UINT8 inout_pkt_size, UINT16 event)
+void bta_ag_sco_co_open(UINT16 handle, tBTM_SCO_AIR_MODE_TYPE air_mode, UINT8 inout_pkt_size, UINT16 event)
 {
-    APPL_TRACE_EVENT("%s sco_idx %x, pkt_sz %u, event %u", __FUNCTION__, sco_idx, inout_pkt_size, event);
-    hf_sco_co_owner_idx = sco_idx;
+    APPL_TRACE_EVENT("%s hdl %x, pkt_sz %u, event %u", __FUNCTION__, handle, inout_pkt_size, event);
     hf_air_mode = air_mode;
     hf_inout_pkt_size = inout_pkt_size;
 
@@ -470,7 +462,6 @@ void bta_ag_sco_co_open(UINT16 sco_idx, tBTM_SCO_AIR_MODE_TYPE air_mode, UINT8 i
 
 #if (HFP_DYNAMIC_MEMORY == TRUE)
 error_exit:;
-    hf_sco_co_owner_idx = BTM_INVALID_SCO_INDEX;
     hf_air_mode = BTM_SCO_AIR_MODE_UNKNOWN;
     hf_inout_pkt_size = 0;
     if (bta_ag_co_cb_ptr) {
@@ -518,26 +509,6 @@ void bta_ag_sco_co_close(void)
     }
     hf_air_mode = BTM_SCO_AIR_MODE_UNKNOWN;
     hf_inout_pkt_size = 0;
-    hf_sco_co_owner_idx = BTM_INVALID_SCO_INDEX;
-}
-
-/*******************************************************************************
-**
-** Function         bta_ag_sco_co_is_open
-**
-** Description      TRUE if the HCI codec path is armed for this BTM SCO index.
-**
-** Returns          BOOLEAN
-**
-*******************************************************************************/
-BOOLEAN bta_ag_sco_co_is_open(UINT16 sco_idx)
-{
-    if (hf_sco_co_owner_idx == BTM_INVALID_SCO_INDEX) {
-        return FALSE;
-    }
-
-    return (hf_sco_co_owner_idx == sco_idx &&
-            hf_air_mode != BTM_SCO_AIR_MODE_UNKNOWN);
 }
 
 #if (BTC_HFP_EXT_CODEC == FALSE)
@@ -609,22 +580,10 @@ uint32_t bta_ag_sco_co_out_data(UINT8 *p_buf)
 *******************************************************************************/
 void bta_ag_sco_co_in_data(BT_HDR *p_buf, tBTM_SCO_DATA_FLAG status)
 {
-    if (p_buf->len < HCI_SCO_PREAMBLE_SIZE) {
-        APPL_TRACE_ERROR("%s SCO packet too short: %u", __func__, p_buf->len);
-        osi_free(p_buf);
-        return;
-    }
-
     UINT8 *p = (UINT8 *)(p_buf + 1) + p_buf->offset;
-    UINT8 * const data_end = p + p_buf->len;
     UINT8 pkt_size = 0;
     STREAM_SKIP_UINT16(p);
     STREAM_TO_UINT8(pkt_size, p);
-
-    UINT16 rem = (data_end > p) ? (UINT16)(data_end - p) : 0;
-    if (pkt_size > rem) {
-        pkt_size = (UINT8)rem;
-    }
 
 #if (BTC_HFP_EXT_CODEC == TRUE)
     if (hf_air_mode == BTM_SCO_AIR_MODE_CVSD) {
@@ -646,29 +605,21 @@ void bta_ag_sco_co_in_data(BT_HDR *p_buf, tBTM_SCO_DATA_FLAG status)
                 osi_free(p_buf);
             } else {
                 BT_HDR  *p_new_buf = osi_calloc(sizeof(BT_HDR) + BTM_MSBC_FRAME_SIZE);
-                if (p_new_buf == NULL) {
-                    APPL_TRACE_ERROR("bta_ag_sco_co_in_data ENOMEM");
-                    osi_free(p_buf);
-                } else {
-                    p_new_buf->offset = 0;
-                    UINT8 *p_data = (UINT8 *)(p_new_buf + 1) + p_new_buf->offset;
-                    UINT16 data_len = BTM_MSBC_FRAME_SIZE;
-                    memcpy(p_data, bta_ag_co_cb.rx_half_msbc_data, BTM_MSBC_FRAME_SIZE / 2);
-                    memcpy(p_data + BTM_MSBC_FRAME_SIZE / 2, p, pkt_size);
-                    osi_free(p_buf);
-                    if (BTA_HF_H2_HEADER_SYNC_WORD_CHECK(p_data)) {
-                        /* H2 header sync word found, skip */
-                        p_data += 2;
-                        data_len -= 2;
-                    } else if (!bta_ag_co_cb.is_bad_frame) {
-                        /* not a bad frame, assume as H1 header */
-                        p_data += 1;
-                        data_len -= 1;
-                    }
-                    btc_hf_audio_data_cb_to_app((uint8_t *)p_new_buf, (uint8_t *)p_data, data_len,
-                                                bta_ag_co_cb.is_bad_frame);
-                    bta_ag_co_cb.is_bad_frame = false;
+                p_new_buf->offset = 0;
+                UINT8 *p_data = (UINT8 *)(p_new_buf + 1) + p_new_buf->offset;
+                memcpy(p_data, bta_ag_co_cb.rx_half_msbc_data, BTM_MSBC_FRAME_SIZE / 2);
+                memcpy(p_data + BTM_MSBC_FRAME_SIZE / 2, p, pkt_size);
+                osi_free(p_buf);
+                if (BTA_HF_H2_HEADER_SYNC_WORD_CHECK(p_data)) {
+                    /* H2 header sync word found, skip */
+                    p_data += 2;
                 }
+                else if (!bta_ag_co_cb.is_bad_frame){
+                    /* not a bad frame, assume as H1 header */
+                    p_data += 1;
+                }
+                btc_hf_audio_data_cb_to_app((uint8_t *)p_new_buf, (uint8_t *)p_data, BTM_MSBC_FRAME_SIZE, bta_ag_co_cb.is_bad_frame);
+                bta_ag_co_cb.is_bad_frame = false;
             }
             bta_ag_co_cb.rx_first_pkt = !bta_ag_co_cb.rx_first_pkt;
         }
@@ -676,28 +627,20 @@ void bta_ag_sco_co_in_data(BT_HDR *p_buf, tBTM_SCO_DATA_FLAG status)
             if (pkt_size > BTM_MSBC_FRAME_SIZE) {
                 pkt_size = BTM_MSBC_FRAME_SIZE;
             }
-            UINT16 data_len = pkt_size;
-            if (data_len >= 2 && BTA_HF_H2_HEADER_SYNC_WORD_CHECK(p)) {
+            if (BTA_HF_H2_HEADER_SYNC_WORD_CHECK(p)) {
                 /* H2 header sync word found, skip */
                 p += 2;
-                data_len -= 2;
-            } else if (data_len >= 1 && !bta_ag_co_cb.is_bad_frame) {
+            }
+            else if (!bta_ag_co_cb.is_bad_frame){
                 /* not a bad frame, assume as H1 header */
                 p += 1;
-                data_len -= 1;
-            } else {
-                bta_ag_co_cb.is_bad_frame = true;
             }
-            btc_hf_audio_data_cb_to_app((uint8_t *)p_buf, (uint8_t *)p, data_len, bta_ag_co_cb.is_bad_frame);
+            btc_hf_audio_data_cb_to_app((uint8_t *)p_buf, (uint8_t *)p, pkt_size, bta_ag_co_cb.is_bad_frame);
             bta_ag_co_cb.is_bad_frame = false;
         }
         else {
             osi_free(p_buf);
         }
-    }
-    else {
-        APPL_TRACE_ERROR("bta_ag_sco_co_in_data EINVAL air mode: %d", hf_air_mode);
-        osi_free(p_buf);
     }
 #else
     if (hf_air_mode == BTM_SCO_AIR_MODE_CVSD) {
@@ -725,7 +668,6 @@ void bta_ag_sco_co_in_data(BT_HDR *p_buf, tBTM_SCO_DATA_FLAG status)
                     memcpy(bta_ag_co_cb.decode_msbc_data + BTM_MSBC_FRAME_SIZE / 2, p, pkt_size);
                 }
                 data = bta_ag_co_cb.decode_msbc_data;
-                pkt_size += BTM_MSBC_FRAME_SIZE / 2;
                 bta_ag_decode_msbc_frame(&data, &pkt_size, bta_ag_co_cb.is_bad_frame);
                 bta_ag_co_cb.is_bad_frame = false;
             }

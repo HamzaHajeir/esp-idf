@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2021-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2021-2024 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Unlicense OR CC0-1.0
  */
@@ -131,9 +131,6 @@ void hid_demo_task(void *pvParameters)
 {
     size_t results_len = 0;
     esp_hid_scan_result_t *results = NULL;
-#if CONFIG_BT_HID_HOST_ENABLED
-    ESP_LOGI(TAG, "Expected remote device name: %s", remote_device_name);
-#endif // CONFIG_BT_HID_HOST_ENABLED
     ESP_LOGI(TAG, "SCAN...");
     //start scan for HID devices
     esp_hid_scan(SCAN_DURATION_SECONDS, &results_len, &results);
@@ -240,14 +237,11 @@ void app_main(void)
     ble_store_config_init();
 
     ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
-    /* Pairing policy is set by the application: bond with Secure Connections
-     * and exchange the encryption and identity keys. */
-    ble_hs_cfg.sm_bonding = 1;
-    ble_hs_cfg.sm_sc = 1;
-    ble_hs_cfg.sm_our_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
-    ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
 	/* Starting nimble task after gatts is initialized*/
-    nimble_port_freertos_init(ble_hid_host_task);
+    ret = esp_nimble_enable(ble_hid_host_task);
+    if (ret) {
+        ESP_LOGE(TAG, "esp_nimble_enable failed: %d", ret);
+    }
 
     vTaskDelay(200);
 

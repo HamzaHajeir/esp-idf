@@ -34,7 +34,7 @@ static const struct ble_gatt_svc_def gatt_svr_svcs[] = {
         /*** Service ***/
         .type = BLE_GATT_SVC_TYPE_PRIMARY,
         .uuid = &gatt_svr_svc_uuid.u,
-        .characteristics = (const struct ble_gatt_chr_def[])
+        .characteristics = (struct ble_gatt_chr_def[])
         { {
                 .uuid = &gatt_svr_chr_uuid.u,
                 .access_cb = gatt_svc_access,
@@ -160,12 +160,8 @@ gatt_svr_init(void)
 {
     int rc;
 
-#if CONFIG_BT_NIMBLE_GAP_SERVICE
     ble_svc_gap_init();
-#endif
-#if MYNEWT_VAL(BLE_GATTS)
     ble_svc_gatt_init();
-#endif
 
     rc = ble_gatts_count_cfg(gatt_svr_svcs);
     if (rc != 0) {

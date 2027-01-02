@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2017-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2017-2023 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -15,35 +15,30 @@
 
 static const char *manuf_name = "ESP32 devkitC";
 static const char *model_num = "HTP Sensor demo";
-static const uint8_t system_id[8] = { 'H', 'T', 'P', '1' };
+static const char *system_id = "HTP1";
 static int
 gatt_svr_chr_access_device_info(uint16_t conn_handle, uint16_t attr_handle,
                                 struct ble_gatt_access_ctxt *ctxt, void *arg);
-
-static const ble_uuid16_t uuid_svc_dev_info = BLE_UUID16_INIT(GATT_DIS_DEVICE_INFO_UUID);
-static const ble_uuid16_t uuid_chr_manuf_name = BLE_UUID16_INIT(GATT_DIS_CHR_UUID16_MFC_NAME);
-static const ble_uuid16_t uuid_chr_model_num = BLE_UUID16_INIT(GATT_DIS_CHR_UUID16_MODEL_NO);
-static const ble_uuid16_t uuid_chr_system_id = BLE_UUID16_INIT(GATT_DIS_CHR_UUID16_SYS_ID);
 
 static const struct ble_gatt_svc_def gatt_svr_svcs[] = {
     {
         /* Service: Device Information */
         .type = BLE_GATT_SVC_TYPE_PRIMARY,
-        .uuid = &uuid_svc_dev_info.u,
-        .characteristics = (const struct ble_gatt_chr_def[])
+        .uuid = BLE_UUID16_DECLARE(GATT_DIS_DEVICE_INFO_UUID),
+        .characteristics = (struct ble_gatt_chr_def[])
         { {
                 /* Characteristic: * Manufacturer name */
-                .uuid = &uuid_chr_manuf_name.u,
+                .uuid = BLE_UUID16_DECLARE(GATT_DIS_CHR_UUID16_MFC_NAME),
                 .access_cb = gatt_svr_chr_access_device_info,
                 .flags = BLE_GATT_CHR_F_READ,
             }, {
                 /* Characteristic: Model number string */
-                .uuid = &uuid_chr_model_num.u,
+                .uuid = BLE_UUID16_DECLARE(GATT_DIS_CHR_UUID16_MODEL_NO),
                 .access_cb = gatt_svr_chr_access_device_info,
                 .flags = BLE_GATT_CHR_F_READ,
             }, {
                 /* Characteristic: System ID */
-                .uuid = &uuid_chr_system_id.u,
+                .uuid = BLE_UUID16_DECLARE(GATT_DIS_CHR_UUID16_SYS_ID),
                 .access_cb = gatt_svr_chr_access_device_info,
                 .flags = BLE_GATT_CHR_F_READ,
             }, {
@@ -77,7 +72,7 @@ gatt_svr_chr_access_device_info(uint16_t conn_handle, uint16_t attr_handle,
     }
 
     if (uuid == GATT_DIS_CHR_UUID16_SYS_ID) {
-        rc = os_mbuf_append(ctxt->om, system_id, sizeof(system_id));
+        rc = os_mbuf_append(ctxt->om, system_id, strlen(system_id));
         return rc == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
     }
 
@@ -122,15 +117,9 @@ gatt_svr_init(void)
 {
     int rc;
 
-#if CONFIG_BT_NIMBLE_GAP_SERVICE
     ble_svc_gap_init();
-#endif
-#if MYNEWT_VAL(BLE_GATTS)
     ble_svc_gatt_init();
-#endif
-#if CONFIG_BT_NIMBLE_HTP_SERVICE
     ble_svc_htp_init();
-#endif
 
     rc = ble_gatts_count_cfg(gatt_svr_svcs);
     if (rc != 0) {

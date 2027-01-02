@@ -1,12 +1,11 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2024 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
 #pragma once
 
 #include <stdint.h>
-#include <stdbool.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -15,9 +14,6 @@ extern "C" {
 #include "esp_err.h"
 #include "hal/adc_types.h"
 #include "esp_adc/adc_oneshot.h"
-#if SOC_LP_ADC_SUPPORTED
-#include "soc/lp_adc_struct.h"
-#endif
 
 /**
  * @brief LP ADC channel configurations
@@ -81,7 +77,6 @@ esp_err_t lp_core_lp_adc_config_channel(adc_unit_t unit_id, adc_channel_t channe
  *
  * @return ESP_OK on success
  *         ESP_ERR_INVALID_ARG if the unit_id is invalid
- *         ESP_ERR_TIMEOUT if the conversion does not complete in time
  *         ESP_FAIL if the read fails
  */
 esp_err_t lp_core_lp_adc_read_channel_raw(adc_unit_t unit_id, adc_channel_t channel, int *adc_raw);
@@ -109,27 +104,9 @@ esp_err_t lp_core_lp_adc_read_channel_raw(adc_unit_t unit_id, adc_channel_t chan
  *
  * @return ESP_OK on success
  *         ESP_ERR_INVALID_ARG if the unit_id is invalid or voltage_mv is NULL
- *         ESP_ERR_TIMEOUT if the conversion does not complete in time
  *         ESP_FAIL if the read fails
  */
 esp_err_t lp_core_lp_adc_read_channel_converted(adc_unit_t unit_id, adc_channel_t channel, int *voltage_mv);
-
-#if SOC_LP_ADC_SUPPORTED
-/**
- * @brief Enable or disable the LP ADC conversion-done interrupt to the LP CPU (LP_ADC int_ena cocpu_saradc1/2_int_ena).
- *
- * @param unit_id  ADC unit (ADC_UNIT_1 / ADC_UNIT_2)
- * @param enable   true to enable, false to disable
- */
-static inline void ulp_lp_core_lp_adc_intr_enable(adc_unit_t unit_id, bool enable)
-{
-    if (unit_id == ADC_UNIT_1) {
-        LP_ADC.int_ena.cocpu_saradc1_int_ena = enable;
-    } else if (unit_id == ADC_UNIT_2) {
-        LP_ADC.int_ena.cocpu_saradc2_int_ena = enable;
-    }
-}
-#endif /* SOC_LP_ADC_SUPPORTED */
 
 #ifdef __cplusplus
 }

@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2015-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2015-2025 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -25,34 +25,12 @@ extern "C" {
  * @param host  pointer to structure defining host controller
  * @param out_card  pointer to structure which will receive information
  *                  about the card when the function completes
- * @note Call sdmmc_card_deinit before reinitializing the same card structure.
  * @return
  *      - ESP_OK on success
  *      - One of the error codes from SDMMC host controller
  */
 esp_err_t sdmmc_card_init(const sdmmc_host_t* host,
         sdmmc_card_t* out_card);
-
-/**
- * Release resources allocated by sdmmc_card_init
- *
- * Currently the only persistent heap allocation made by sdmmc_card_init is
- * host.dma_aligned_buffer, and only when SDMMC_HOST_FLAG_ALLOC_ALIGNED_BUF
- * is set. Host DMA, descriptors, and per-transfer bounce buffers are owned
- * by the host driver or the I/O path, not by this function.
- *
- * This function does not deinitialize the host or free the card structure.
- * It is safe to call more than once on the same card.
- * Do not also free dma_aligned_buffer if the flag was set; if the application
- * provided that buffer without the flag, it remains caller-owned.
- *
- * @param card  pointer to card information structure initialized using
- *              sdmmc_card_init
- * @return
- *      - ESP_OK on success
- *      - ESP_ERR_INVALID_ARG if card is NULL
- */
-esp_err_t sdmmc_card_deinit(sdmmc_card_t* card);
 
 /**
  * @brief Print information about the card to a stream
@@ -159,7 +137,7 @@ esp_err_t sdmmc_mmc_can_sanitize(sdmmc_card_t* card);
  * Sanitize the data that was unmapped by a Discard command
  *
  * @note  Discard command has to precede sanitize operation. To discard, use
- *        SDMMC_DISCARD_ARG with sdmmc_erase_sectors argument
+ *        MMC_DICARD_ARG with sdmmc_erase_sectors argument
  *
  * @param card  pointer to card information structure previously initialized
  *              using sdmmc_card_init
@@ -172,20 +150,12 @@ esp_err_t sdmmc_mmc_can_sanitize(sdmmc_card_t* card);
 esp_err_t sdmmc_mmc_sanitize(sdmmc_card_t* card, uint32_t timeout_ms);
 
 /**
- * @brief Erase the entire SD or eMMC card.
- *
- * This function uses ERASE on SD cards. On eMMC cards that support SANITIZE,
- * it uses DISCARD followed by SANITIZE. On other eMMC cards, it requires and
- * uses TRIM.
- *
- * @note This function does not guarantee physical removal of all data.
+ * Erase complete SD/MMC card
  *
  * @param card  pointer to card information structure previously initialized
  *              using sdmmc_card_init
  * @return
  *      - ESP_OK on success
- *      - ESP_ERR_NOT_SUPPORTED if the selected operation is not supported by
- *        the card, for example if an eMMC card supports neither SANITIZE nor TRIM
  *      - One of the error codes from SDMMC host controller
  */
 esp_err_t sdmmc_full_erase(sdmmc_card_t* card);

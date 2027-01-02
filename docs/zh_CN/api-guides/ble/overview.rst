@@ -13,13 +13,13 @@
 
     {IDF_TARGET_NAME} 支持蓝牙 5.0 (LE)，并且已经通过低功耗蓝牙 5.4 认证。
 
-.. only:: esp32c2 or esp32c6 or esp32h2 or esp32h21 or esp32c5 or esp32c61
+.. only:: esp32c2 or esp32c6 or esp32h2 or esp32c5 or esp32c61
 
     {IDF_TARGET_NAME} 支持蓝牙 5.0 (LE)，并且已经通过低功耗蓝牙 5.3 认证。
 
 ESP-IDF 中的低功耗蓝牙协议栈是一个分层架构，可在 {IDF_TARGET_NAME} 系列芯片上实现低功耗蓝牙功能，详见下图。
 
-.. only:: esp32 or esp32s3 or esp32s31 or esp32c3 or esp32c6 or esp32c5 or esp32c61
+.. only:: esp32 or esp32s3 or esp32c3 or esp32c6 or esp32c5 or esp32c61
 
     .. figure:: ../../../_static/bluetooth-architecture.png
         :align: center
@@ -37,7 +37,7 @@ ESP-IDF 中的低功耗蓝牙协议栈是一个分层架构，可在 {IDF_TARGET
 
         {IDF_TARGET_NAME} 蓝牙协议栈架构
 
-.. only:: esp32h2 or esp32h21
+.. only:: esp32h2
 
     .. figure:: ../../../_static/bluetooth-architecture-no-blufi.png
         :align: center
@@ -58,28 +58,20 @@ ESP-IDF 中的低功耗蓝牙协议栈是一个分层架构，可在 {IDF_TARGET
       - ESP-Bluedroid
       - ESP-NimBLE
       - ESP-BLE-MESH
-      - ESP-BLE-ISO
-      - ESP-BLE-AUDIO
       - BluFi
     * - ESP32
       - Y
       - Y
       - Y
       - Y
-      - \–
-      - \–
       - Y
+    * - ESP32-S2
+      - \–
+      - \–
+      - \–
+      - \–
+      - \–
     * - ESP32-S3
-      - Y
-      - Y
-      - Y
-      - Y
-      - \–
-      - \–
-      - Y
-    * - ESP32-S31
-      - Y
-      - Y
       - Y
       - Y
       - Y
@@ -90,52 +82,20 @@ ESP-IDF 中的低功耗蓝牙协议栈是一个分层架构，可在 {IDF_TARGET
       - Y
       - Y
       - \–
-      - \–
-      - \–
       - Y
     * - ESP32-C3
       - Y
       - Y
       - Y
       - Y
-      - \–
-      - \–
-      - Y
-    * - ESP32-C5
-      - Y
-      - Y
-      - Y
-      - Y
-      - \–
-      - \–
       - Y
     * - ESP32-C6
       - Y
       - Y
       - Y
       - Y
-      - \–
-      - \–
-      - Y
-    * - ESP32-C61
-      - Y
-      - Y
-      - Y
-      - Y
-      - \–
-      - \–
       - Y
     * - ESP32-H2
-      - Y
-      - Y
-      - Y
-      - Y
-      - \–
-      - \–
-      - \–
-    * - ESP32-H4
-      - Y
-      - Y
       - Y
       - Y
       - Y
@@ -161,7 +121,7 @@ ESP 蓝牙主机
 
 - 虽然两者都支持低功耗蓝牙，但 ESP-NimBLE 需要的堆和 flash 空间更少。
 
-.. only:: SOC_BT_CLASSIC_SUPPORTED
+.. only:: esp32
 
   - ESP-Bluedroid 支持经典蓝牙和低功耗蓝牙，而 ESP-NimBLE 仅支持低功耗蓝牙。
 
@@ -171,11 +131,11 @@ ESP-Bluedroid
 
 ESP-Bluedroid 是原生 Android 蓝牙协议栈 Bluedroid 的修改版，由两层组成：蓝牙上层 (BTU) 和蓝牙传输控制器层 (BTC)。BTU 层负责处理 L2CAP、GATT/ATT、SMP、GAP 等底层蓝牙协议以及其他配置文件，提供以 "bta" 为前缀的接口。BTC 层主要负责向应用层提供以 "esp" 为前缀的支持接口，并处理基于 GATT 的配置文件以及其他任务。所有的 API 都位于 ESP_API 层，开发者应使用以 "esp" 为前缀的低功耗蓝牙 API。
 
-.. only:: SOC_BT_CLASSIC_SUPPORTED
+.. only:: esp32
 
   {IDF_TARGET_NAME} 的 ESP-Bluedroid 支持经典蓝牙和低功耗蓝牙。
 
-.. only:: not SOC_BT_CLASSIC_SUPPORTED
+.. only:: not esp32
 
   {IDF_TARGET_NAME} 的 ESP-Bluedroid 仅支持低功耗蓝牙，不支持经典蓝牙。
 
@@ -235,17 +195,6 @@ ESP-NimBLE 仅支持低功耗蓝牙，不支持经典蓝牙。
 
   - :doc:`BluFi 文档 <blufi>`
   - :example:`应用示例 <bluetooth/blufi>`
-
-
-.. only:: SOC_BLE_AUDIO_SUPPORTED
-
-  ESP-BLE-AUDIO
-  ^^^^^^^^^^^^^
-
-  蓝牙低功耗音频是蓝牙核心规范 5.2 引入的音频架构。ESP-BLE-AUDIO 在 ESP-BLE-ISO 传输层之上提供通用音频框架 (Generic Audio Framework) 的规范和服务。两者均可运行在 ESP-Bluedroid 或 ESP-NimBLE 主机协议栈上。
-
-  - :doc:`ESP-IDF 低功耗音频文档 <../esp-ble-audio/ble-audio-index>`：标准概述、架构、功能支持状态等。
-  - :example:`应用示例 <bluetooth/esp_ble_audio>`
 
 
 应用

@@ -164,7 +164,7 @@ static void parse_ble_read_buffer_size_response_v2 (
     uint8_t *iso_pkt_num_ptr)
 {
 
-    uint8_t *stream = read_command_complete_header(response, HCI_BLE_READ_BUFFER_SIZE_V2, 6 /* bytes after: 2+1+2+1 */);
+    uint8_t *stream = read_command_complete_header(response, HCI_BLE_READ_BUFFER_SZIE_V2, 6 /* bytes after: 2+1+2+1 */);
     assert(stream != NULL);
     STREAM_TO_UINT16(*data_size_ptr, stream);
     STREAM_TO_UINT8(*acl_buffer_count_ptr, stream);
@@ -219,7 +219,7 @@ static void parse_ble_read_suggested_default_data_length_response(
     uint16_t *ble_default_packet_txtime_ptr)
 {
 
-    uint8_t *stream = read_command_complete_header(response, HCI_BLE_READ_DEFAULT_DATA_LENGTH, 4 /* bytes after: 2+2 */);
+    uint8_t *stream = read_command_complete_header(response, HCI_BLE_READ_DEFAULT_DATA_LENGTH, 2 /* bytes after */);
     if (stream) {
         STREAM_TO_UINT16(*ble_default_packet_length_ptr, stream);
         STREAM_TO_UINT16(*ble_default_packet_txtime_ptr, stream);
@@ -235,7 +235,7 @@ static void parse_ble_read_adv_max_len_response(
     uint16_t *adv_max_len_ptr)
 {
 
-    uint8_t *stream = read_command_complete_header(response, HCI_BLE_RD_MAX_ADV_DATA_LEN, 2 /* bytes after */);
+    uint8_t *stream = read_command_complete_header(response, HCI_BLE_RD_MAX_ADV_DATA_LEN, 1 /* bytes after */);
     if (stream) {
         // Size: 2 Octets ; Value: 0x001F – 0x0672 ; Maximum supported advertising data length
         STREAM_TO_UINT16(*adv_max_len_ptr, stream);
@@ -246,7 +246,7 @@ static void parse_ble_read_adv_max_len_response(
 #if (BLE_50_EXTEND_SYNC_EN == TRUE)
 static void parse_ble_read_periodic_adv_list_size_response(
     BT_HDR *response,
-    uint8_t *periodic_adv_list_size_ptr)
+    uint16_t *periodic_adv_list_size_ptr)
 {
 
     uint8_t *stream = read_command_complete_header(response, HCI_BLE_RD_PERIOD_ADV_LIST_SIZE, 1 /* bytes after */);
@@ -280,7 +280,7 @@ static uint8_t *read_command_complete_header(
 
     // Check the event header values against what we expect
     assert(event_code == HCI_COMMAND_COMPLETE_EVT);
-    assert(parameter_length >= parameter_bytes_we_read_here);
+    assert(parameter_length >= (parameter_bytes_we_read_here + minimum_bytes_after));
 
     // Read the command complete header
     command_opcode_t opcode __attribute__((unused));
@@ -301,7 +301,6 @@ static uint8_t *read_command_complete_header(
         return NULL;
     }
 
-    assert(parameter_length >= (parameter_bytes_we_read_here + minimum_bytes_after));
     return stream;
 }
 

@@ -18,8 +18,6 @@ You can customize symmetric encryption, asymmetric encryption, and checksum supp
 
    For new projects or when adding Wi-Fi provisioning, we recommend using the `network_provisioning`_ component, which offers a modern, secure, and actively maintained solution.
 
-   BluFi application callbacks (``esp_blufi_callbacks_t::event_cb`` and the security handlers) run on ``BTC_TASK``, not on the NimBLE host task. Set :menuitem:`CONFIG_BT_BTC_TASK_STACK_SIZE` under Component config → Bluetooth → Common Options. :menuitem:`CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE` does not change ``BTC_TASK``.
-
 
 Getting Started
 ---------------
@@ -682,8 +680,6 @@ The Security Implementation of {IDF_TARGET_NAME}
    BluFi will send output_data from Negotiate_data_handler after Negotiate_data_handler is called.
 
    Here are two ``*``, which means the length of the data to be emitted is unknown. Therefore, it requires the function to allocate itself (malloc) or point to the global variable to inform whether the memory needs to be freed by NEED_FREE.
-
-   If you implement your own Negotiate_data_handler, call :cpp:func:`esp_blufi_rx_worker_release` from it after the shared key is installed. On targets without an MPI accelerator, this frees the NimBLE BluFi receive task. In other configurations, the call does nothing.
 
    .. code-block:: c
 

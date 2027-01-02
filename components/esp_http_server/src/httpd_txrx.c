@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2018-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2018-2025 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -122,7 +122,7 @@ int httpd_recv_with_opt(httpd_req_t *r, char *buf, size_t buf_len, httpd_recv_op
     size_t recv_len = pending_len;
     do {
         int ret = ra->sd->recv_fn(ra->sd->handle, ra->sd->fd, buf, buf_len, 0);
-        if (ret <= 0) {
+        if (ret < 0) {
             ESP_LOGD(TAG, LOG_FMT("error in recv_fn"));
             if ((ret == HTTPD_SOCK_ERR_TIMEOUT) && (pending_len != 0)) {
                 /* If recv() timeout occurred, but pending data is
@@ -178,12 +178,6 @@ esp_err_t httpd_resp_set_hdr(httpd_req_t *r, const char *field, const char *valu
         return ESP_ERR_HTTPD_INVALID_REQ;
     }
 
-    /* Reject CRLF in header field or value */
-    if (strpbrk(field, "\r\n") || strpbrk(value, "\r\n")) {
-        ESP_LOGW(TAG, LOG_FMT("rejecting header with CRLF: %.32s"), field);
-        return ESP_ERR_INVALID_ARG;
-    }
-
     struct httpd_req_aux *ra = r->aux;
     struct httpd_data *hd = (struct httpd_data *) r->handle;
 
@@ -215,12 +209,6 @@ esp_err_t httpd_resp_set_status(httpd_req_t *r, const char *status)
         return ESP_ERR_HTTPD_INVALID_REQ;
     }
 
-    /* Reject CRLF in status */
-    if (strpbrk(status, "\r\n")) {
-        ESP_LOGW(TAG, LOG_FMT("rejecting status with CRLF: %.32s"), status);
-        return ESP_ERR_INVALID_ARG;
-    }
-
     struct httpd_req_aux *ra = r->aux;
     ra->status = (char *)status;
     return ESP_OK;
@@ -238,12 +226,6 @@ esp_err_t httpd_resp_set_type(httpd_req_t *r, const char *type)
 
     if (!httpd_valid_req(r)) {
         return ESP_ERR_HTTPD_INVALID_REQ;
-    }
-
-    /* Reject CRLF in content type */
-    if (strpbrk(type, "\r\n")) {
-        ESP_LOGW(TAG, LOG_FMT("rejecting content type with CRLF: %.32s"), type);
-        return ESP_ERR_INVALID_ARG;
     }
 
     struct httpd_req_aux *ra = r->aux;
@@ -603,16 +585,9 @@ esp_err_t httpd_req_handle_err(httpd_req_t *req, httpd_err_code_t error)
     if (hd->err_handler_fns[error]) {
         ret = hd->err_handler_fns[error](req, error);
 
-        /* Force failure irrespective of the handler's return value for
-         * errors after which the session cannot continue safely: 500
-         * (internal state is broken) and 501 (parsing aborted mid-request,
-         * so the position of the next request in the byte stream is
-         * unknown and keep-alive would let leftover bytes be parsed and
-         * answered as a further request). */
-        if (error == HTTPD_500_INTERNAL_SERVER_ERROR ||
-            error == HTTPD_501_METHOD_NOT_IMPLEMENTED) {
-            ret = ESP_FAIL;
-        }
+        /* If error code is 500, force return failure
+         * irrespective of the handler's return value */
+        ret = (error == HTTPD_500_INTERNAL_SERVER_ERROR ? ESP_FAIL : ret);
     } else {
         /* If no handler is registered for this error default
          * behavior is to send the HTTP error response and
@@ -725,8 +700,10 @@ esp_err_t httpd_req_async_handler_complete(httpd_req_t *r)
         return ESP_ERR_INVALID_ARG;
     }
 
-    // Get server handle before freeing the request
+    // Get server handle and control socket info before freeing the request
     struct httpd_data *hd = (struct httpd_data *) r->handle;
+    int msg_fd = hd->msg_fd;
+    int port = hd->config.ctrl_port;
 
     struct httpd_req_aux *ra = r->aux;
     ra->sd->for_async_req = false;
@@ -738,24 +715,13 @@ esp_err_t httpd_req_async_handler_complete(httpd_req_t *r)
     free(r->aux);
     free(r);
 
-    /* Send a control message that carries no work. It wakes the server task from select() to
-     * add this socket back to its descriptor set, and forces one more loop pass for input
-     * already buffered in httpd for the session (a pipelined request, pending TLS data),
-     * which select() cannot see. The server task is the only consumer of the control queue,
-     * so it must never wait for a slot. With no free slot on that task nothing is sent:
-     * every slot is then reserved by a message that is queued, is about to be sent, or is
-     * being processed right now, so the session is looked at again in this pass or the next. */
+    // Send a dummy control message(httpd_ctrl_data) to unblock the main HTTP server task from the select() call.
+    // Since the current connection FD was marked as inactive for async requests, the main task
+    // will now re-add this FD to its select() descriptor list. This ensures that subsequent requests
+    // on the same FD are processed correctly
     struct httpd_ctrl_data msg = {.hc_msg = HTTPD_CTRL_MAX};
-    esp_err_t err = httpd_ctrl_send(hd, &msg, portMAX_DELAY);
-    if (err == ESP_ERR_TIMEOUT) {
-        if (httpd_is_server_task(hd)) {
-            ESP_LOGD(TAG, LOG_FMT("no free ctrl slot on the server task, notification skipped"));
-            return ESP_OK;
-        }
-        ESP_LOGW(TAG, LOG_FMT("failed to acquire ctrl socket semaphore"));
-        return ESP_FAIL;
-    }
-    if (err != ESP_OK) {
+    int ret = cs_send_to_ctrl_sock(msg_fd, port, &msg, sizeof(msg));
+    if (ret < 0) {
         ESP_LOGW(TAG, LOG_FMT("failed to send socket notification"));
         return ESP_FAIL;
     }
@@ -779,26 +745,12 @@ int httpd_req_to_sockfd(httpd_req_t *r)
     return ra->sd->fd;
 }
 
-uint32_t httpd_req_get_sess_id(httpd_req_t *r)
-{
-    /* No httpd_valid_req(): it can accept only the server task, and async copies are
-     * used on other tasks. sd is NULL in the server's request between requests. */
-    if (r == NULL || r->aux == NULL) {
-        return 0;
-    }
-    struct httpd_req_aux *ra = r->aux;
-    return ra->sd ? ra->sess_id : 0;
-}
-
 static int httpd_sock_err(const char *ctx, int sockfd)
 {
     int errval;
-    /* Save errno before it is logged. The log backend can overwrite errno,
-     * for example when a disconnected secondary console sets EIO. */
-    int sock_err = errno;
-    ESP_LOGW(TAG, LOG_FMT("error in %s : %d"), ctx, sock_err);
+    ESP_LOGW(TAG, LOG_FMT("error in %s : %d"), ctx, errno);
 
-    switch (sock_err) {
+    switch (errno) {
     case EAGAIN:
     case EINTR:
         errval = HTTPD_SOCK_ERR_TIMEOUT;
@@ -822,8 +774,7 @@ int httpd_default_send(httpd_handle_t hd, int sockfd, const char *buf, size_t bu
         return HTTPD_SOCK_ERR_INVALID;
     }
 
-    /* Avoids SIGPIPE on the linux target if the peer is gone; lwIP ignores the flag */
-    int ret = send(sockfd, buf, buf_len, flags | MSG_NOSIGNAL);
+    int ret = send(sockfd, buf, buf_len, flags);
     if (ret < 0) {
         return httpd_sock_err("send", sockfd);
     }

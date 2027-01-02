@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2017-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2017-2021 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -147,16 +147,13 @@ esp_err_t esp_ble_mesh_proxy_client_set_filter_type(uint8_t conn_handle, uint16_
             == BT_STATUS_SUCCESS ? ESP_OK : ESP_FAIL);
 }
 
-#define BLE_MESH_PROXY_CFG_API_MAX_ADDR_NUM \
-    ((UINT16_MAX - (1U + 9U + 1U + 8U)) / 2U)
-
 esp_err_t esp_ble_mesh_proxy_client_add_filter_addr(uint8_t conn_handle, uint16_t net_idx,
                                                     uint16_t *addr, uint16_t addr_num)
 {
     btc_ble_mesh_prov_args_t arg = {0};
     btc_msg_t msg = {0};
 
-    if (!addr || addr_num == 0 || addr_num > BLE_MESH_PROXY_CFG_API_MAX_ADDR_NUM) {
+    if (!addr || addr_num == 0) {
         return ESP_ERR_INVALID_ARG;
     }
 
@@ -181,7 +178,7 @@ esp_err_t esp_ble_mesh_proxy_client_remove_filter_addr(uint8_t conn_handle, uint
     btc_ble_mesh_prov_args_t arg = {0};
     btc_msg_t msg = {0};
 
-    if (!addr || addr_num == 0 || addr_num > BLE_MESH_PROXY_CFG_API_MAX_ADDR_NUM) {
+    if (!addr || addr_num == 0) {
         return ESP_ERR_INVALID_ARG;
     }
 
@@ -227,7 +224,7 @@ esp_err_t esp_ble_mesh_proxy_client_directed_proxy_set(uint8_t conn_handle, uint
 #endif /* CONFIG_BLE_MESH_DF_CLI */
 
 #if CONFIG_BLE_MESH_PROXY_SOLIC_PDU_TX
-esp_err_t esp_ble_mesh_proxy_client_send_solic_pdu(uint16_t net_idx, uint16_t ssrc, uint16_t dst)
+esp_err_t esp_ble_mesh_proxy_client_send_solic_pdu(uint8_t net_idx, uint16_t ssrc, uint16_t dst)
 {
     btc_ble_mesh_prov_args_t arg = {0};
     btc_msg_t msg = {0};

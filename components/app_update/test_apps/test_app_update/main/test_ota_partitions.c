@@ -1,12 +1,12 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2024 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
 #include "esp_flash_partitions.h"
-#include "esp_flash.h"
+#include "esp_flash_internal.h"
 #include "spi_flash_mmap.h"
 #include "esp_image_format.h"
 #include "esp_system.h"
@@ -34,42 +34,15 @@ static uint32_t find_unused_space(size_t required_size)
     esp_partition_iterator_release(it);
     TEST_ASSERT_NOT_NULL(latest_partition);
 
+#if CONFIG_IDF_TARGET_LINUX
     uint32_t flash_chip_size;
-    esp_err_t ret = esp_flash_get_size(esp_flash_default_chip, &flash_chip_size);
-    TEST_ASSERT_EQUAL(ESP_OK, ret);
+    esp_flash_get_size(NULL, &flash_chip_size);
+#else
+    uint32_t flash_chip_size = esp_flash_default_chip->size;
+#endif // CONFIG_IDF_TARGET_LINUX
     uint32_t unused_offset = latest_partition->address + latest_partition->size;
     TEST_ASSERT_GREATER_OR_EQUAL_UINT32(required_size, flash_chip_size - unused_offset);
     return unused_offset;
-}
-
-TEST_CASE("OTA partition count excludes the test partition with all 16 slots", "[ota]")
-{
-    TEST_ASSERT_EQUAL(2, esp_ota_get_app_partition_count());
-    TEST_ASSERT_NOT_NULL(esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_TEST, NULL));
-
-    const esp_partition_t *partitions[14];
-    uint32_t offset = find_unused_space(sizeof(partitions) / sizeof(partitions[0]) * SPI_FLASH_SEC_SIZE);
-    unsigned registered = 0;
-    esp_err_t err = ESP_OK;
-    for (esp_partition_subtype_t subtype = ESP_PARTITION_SUBTYPE_APP_OTA_2;
-         subtype < ESP_PARTITION_SUBTYPE_APP_OTA_MAX; ++subtype) {
-        // Only partition metadata is needed for counting; no image is written to flash.
-        err = esp_partition_register_external(NULL, offset, SPI_FLASH_SEC_SIZE, "ota_count",
-                                             ESP_PARTITION_TYPE_APP, subtype, &partitions[registered]);
-        if (err != ESP_OK) {
-            break;
-        }
-        ++registered;
-        offset += SPI_FLASH_SEC_SIZE;
-    }
-
-    uint8_t count = esp_ota_get_app_partition_count();
-    for (unsigned i = 0; i < registered; ++i) {
-        TEST_ESP_OK(esp_partition_deregister_external(partitions[i]));
-    }
-    TEST_ESP_OK(err);
-    TEST_ASSERT_EQUAL(16, count);
-    TEST_ASSERT_EQUAL(2, esp_ota_get_app_partition_count());
 }
 
 static void check_after_reboot(void)

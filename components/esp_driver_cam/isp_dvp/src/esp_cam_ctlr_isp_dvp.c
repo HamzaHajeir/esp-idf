@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2023-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2023-2025 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -174,9 +174,6 @@ esp_err_t esp_cam_new_isp_dvp_ctlr(isp_proc_handle_t isp_proc, const esp_cam_ctl
         },
         .flow_controller = DW_GDMA_FLOW_CTRL_SRC,
         .chan_priority = 1,
-#if CONFIG_CAM_CTLR_ISP_DVP_ISR_CACHE_SAFE
-        .flags.isr_cache_safe = true,
-#endif
     };
     ESP_ERROR_CHECK(dw_gdma_new_channel(&dvp_dma_alloc_config, &dvp_ctlr->dma_chan));
 
@@ -293,9 +290,6 @@ static esp_err_t s_isp_dvp_register_event_callbacks(esp_cam_ctlr_handle_t handle
     if (cbs->on_trans_finished) {
         ESP_RETURN_ON_FALSE(esp_ptr_in_iram(cbs->on_trans_finished), ESP_ERR_INVALID_ARG, TAG, "on_trans_finished callback not in IRAM");
     }
-    if (user_data) {
-        ESP_RETURN_ON_FALSE(esp_ptr_internal(user_data), ESP_ERR_INVALID_ARG, TAG, "user_data not in internal RAM");
-    }
 #endif
 
     if (!dvp_ctlr->isr_installed) {
@@ -379,9 +373,6 @@ static esp_err_t s_isp_dvp_start(esp_cam_ctlr_handle_t handle)
         }
     }
 
-    ESP_RETURN_ON_ERROR(esp_cache_msync((void *)(trans.buffer), trans.buflen, ESP_CACHE_MSYNC_FLAG_DIR_M2C),
-                        TAG, "failed to sync(M2C) trans buffer");
-
     ESP_LOGD(TAG, "trans.buffer: %p, trans.buflen: %d", trans.buffer, trans.buflen);
     dvp_ctlr->trans = trans;
 
@@ -393,16 +384,16 @@ static esp_err_t s_isp_dvp_start(esp_cam_ctlr_handle_t handle)
     dvp_dma_transfer_config = (dw_gdma_block_transfer_config_t) {
         .src = {
             .addr = MIPI_CSI_BRG_MEM_BASE,
-            .addr_inc_mode = DW_GDMA_ADDR_INC_MODE_FIXED,
-            .burst_size = DW_GDMA_BURST_SIZE_512,
-            .axi_burst_len = 16,
+            .burst_mode = DW_GDMA_BURST_MODE_FIXED,
+            .burst_items = DW_GDMA_BURST_ITEMS_512,
+            .burst_len = 16,
             .width = DW_GDMA_TRANS_WIDTH_64,
         },
         .dst = {
             .addr = (uint32_t)(trans.buffer),
-            .addr_inc_mode = DW_GDMA_ADDR_INC_MODE_INCREMENT,
-            .burst_size = DW_GDMA_BURST_SIZE_512,
-            .axi_burst_len = 16,
+            .burst_mode = DW_GDMA_BURST_MODE_INCREMENT,
+            .burst_items = DW_GDMA_BURST_ITEMS_512,
+            .burst_len = 16,
             .width = DW_GDMA_TRANS_WIDTH_64,
         },
         .size = dvp_ctlr->dvp_transfer_size,
@@ -465,16 +456,16 @@ IRAM_ATTR static bool s_dvp_dma_trans_done_callback(dw_gdma_channel_handle_t cha
     dvp_dma_transfer_config = (dw_gdma_block_transfer_config_t) {
         .src = {
             .addr = MIPI_CSI_BRG_MEM_BASE,
-            .addr_inc_mode = DW_GDMA_ADDR_INC_MODE_FIXED,
-            .burst_size = DW_GDMA_BURST_SIZE_512,
-            .axi_burst_len = 16,
+            .burst_mode = DW_GDMA_BURST_MODE_FIXED,
+            .burst_items = DW_GDMA_BURST_ITEMS_512,
+            .burst_len = 16,
             .width = DW_GDMA_TRANS_WIDTH_64,
         },
         .dst = {
             .addr = 0,
-            .addr_inc_mode = DW_GDMA_ADDR_INC_MODE_INCREMENT,
-            .burst_size = DW_GDMA_BURST_SIZE_512,
-            .axi_burst_len = 16,
+            .burst_mode = DW_GDMA_BURST_MODE_INCREMENT,
+            .burst_items = DW_GDMA_BURST_ITEMS_512,
+            .burst_len = 16,
             .width = DW_GDMA_TRANS_WIDTH_64,
         },
         .size = dvp_ctlr->dvp_transfer_size,
@@ -505,23 +496,17 @@ IRAM_ATTR static bool s_dvp_dma_trans_done_callback(dw_gdma_channel_handle_t cha
         }
     }
 
-    esp_err_t ret = esp_cache_msync((void *)(new_trans.buffer), new_trans.buflen, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
-    assert(ret == ESP_OK);
-    (void)ret;
-
     ESP_EARLY_LOGD(TAG, "new_trans.buffer: %p, new_trans.buflen: %d", new_trans.buffer, new_trans.buflen);
     dw_gdma_channel_config_transfer(chan, &dvp_dma_transfer_config);
     dw_gdma_channel_enable_ctrl(chan, true);
 
     if ((dvp_ctlr->trans.buffer != dvp_ctlr->backup_buffer) || dvp_ctlr->bk_buffer_exposed) {
-        dvp_ctlr->trans.received_size = dvp_ctlr->fb_size_in_bytes;
-        size_t cache_line_size = esp_cache_get_line_size_by_addr(dvp_ctlr->trans.buffer);
-        size_t sync_size = cache_line_size ? ESP_ALIGN_UP(dvp_ctlr->trans.received_size, cache_line_size) : dvp_ctlr->trans.received_size;
-        esp_err_t ret = esp_cache_msync((void *)(dvp_ctlr->trans.buffer), sync_size, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
+        esp_err_t ret = esp_cache_msync((void *)(dvp_ctlr->trans.buffer), dvp_ctlr->trans.received_size, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
         assert(ret == ESP_OK);
         (void)ret;
         assert(dvp_ctlr->cbs.on_trans_finished);
         if (dvp_ctlr->cbs.on_trans_finished) {
+            dvp_ctlr->trans.received_size = dvp_ctlr->fb_size_in_bytes;
             need_yield |= dvp_ctlr->cbs.on_trans_finished(&(dvp_ctlr->base), &dvp_ctlr->trans, dvp_ctlr->cbs_user_data);
         }
     }

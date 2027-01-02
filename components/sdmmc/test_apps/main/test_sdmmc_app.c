@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2025-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2025 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -9,207 +9,22 @@
 #include <inttypes.h>
 #include "unity.h"
 #include "unity_fixture.h"
-#include "unity_test_utils.h"
 #include "sd_protocol_defs.h"
 #include "sdmmc_cmd.h"
 #include "sdmmc_test_begin_end_sd.h"
-#include "sdmmc_test_rw_common.h"
-#include "esp_private/sdmmc_common.h"
 #include "esp_blockdev.h"
-#include "esp_private/sdmmc_blockdev.h"
 
-#define TEST_MEMORY_LEAK_THRESHOLD (200)
+TEST_GROUP(sdmmc);
 
-static size_t test_get_bus_width(int slot)
+TEST_SETUP(sdmmc)
 {
-    (void)slot;
-    return 1;
 }
 
-static bool test_check_buffer_alignment(int slot, const void *buf, size_t size)
+TEST_TEAR_DOWN(sdmmc)
 {
-    (void)slot;
-    (void)buf;
-    (void)size;
-    return true;
 }
 
-static esp_err_t test_fail_transaction(int slot, sdmmc_command_t *cmdinfo)
-{
-    (void)slot;
-    (void)cmdinfo;
-    return ESP_ERR_INVALID_STATE;
-}
-
-TEST_CASE("sdmmc card deinit releases allocated aligned buffer", "[sdmmc]")
-{
-    sdmmc_card_t card = {};
-    card.host.flags = SDMMC_HOST_FLAG_ALLOC_ALIGNED_BUF;
-    card.host.dma_aligned_buffer = malloc(SDMMC_IO_BLOCK_SIZE);
-    TEST_ASSERT_NOT_NULL(card.host.dma_aligned_buffer);
-
-    TEST_ESP_OK(sdmmc_card_deinit(&card));
-    TEST_ASSERT_NULL(card.host.dma_aligned_buffer);
-    TEST_ESP_OK(sdmmc_card_deinit(&card));
-
-    void *caller_owned_buffer = malloc(SDMMC_IO_BLOCK_SIZE);
-    TEST_ASSERT_NOT_NULL(caller_owned_buffer);
-    card.host.flags = 0;
-    card.host.dma_aligned_buffer = caller_owned_buffer;
-    TEST_ESP_OK(sdmmc_card_deinit(&card));
-    TEST_ASSERT_EQUAL_PTR(caller_owned_buffer, card.host.dma_aligned_buffer);
-    free(caller_owned_buffer);
-
-    TEST_ESP_ERR(ESP_ERR_INVALID_ARG, sdmmc_card_deinit(NULL));
-}
-
-TEST_CASE("sdmmc card init releases allocated aligned buffer on failure", "[sdmmc]")
-{
-    sdmmc_host_t host = {
-        .flags = SDMMC_HOST_FLAG_1BIT | SDMMC_HOST_FLAG_ALLOC_ALIGNED_BUF,
-        .get_bus_width = test_get_bus_width,
-        .do_transaction = test_fail_transaction,
-        .check_buffer_alignment = test_check_buffer_alignment,
-    };
-    sdmmc_card_t card;
-
-    TEST_ESP_ERR(ESP_ERR_INVALID_STATE, sdmmc_card_init(&host, &card));
-    TEST_ASSERT_NULL(card.host.dma_aligned_buffer);
-}
-
-TEST_CASE("sdmmc card init rejects preset buffer with ALLOC_ALIGNED_BUF", "[sdmmc]")
-{
-    void *caller_owned_buffer = malloc(SDMMC_IO_BLOCK_SIZE);
-    TEST_ASSERT_NOT_NULL(caller_owned_buffer);
-
-    sdmmc_host_t host = {
-        .flags = SDMMC_HOST_FLAG_1BIT | SDMMC_HOST_FLAG_ALLOC_ALIGNED_BUF,
-        .get_bus_width = test_get_bus_width,
-        .do_transaction = test_fail_transaction,
-        .check_buffer_alignment = test_check_buffer_alignment,
-        .dma_aligned_buffer = caller_owned_buffer,
-    };
-    sdmmc_card_t card;
-    memset(&card, 0xAA, sizeof(card));
-
-    TEST_ESP_ERR(ESP_ERR_INVALID_STATE, sdmmc_card_init(&host, &card));
-    /* card must be left untouched, and the caller keeps ownership of the buffer */
-    TEST_ASSERT_EQUAL_PTR(caller_owned_buffer, host.dma_aligned_buffer);
-    for (size_t i = 0; i < sizeof(card); i++) {
-        TEST_ASSERT_EQUAL_UINT8(0xAA, ((uint8_t *)&card)[i]);
-    }
-
-    free(caller_owned_buffer);
-}
-
-#define TEST_FULL_ERASE_SECTORS 8192
-
-static int s_erase_arg;
-static int s_sanitize_count;
-
-static esp_err_t test_record_full_erase(int slot, sdmmc_command_t *cmdinfo)
-{
-    (void)slot;
-    switch (cmdinfo->opcode) {
-    case SD_ERASE_GROUP_START:
-    case MMC_ERASE_GROUP_START:
-        TEST_ASSERT_EQUAL_UINT32(0, cmdinfo->arg);
-        break;
-    case SD_ERASE_GROUP_END:
-    case MMC_ERASE_GROUP_END:
-        TEST_ASSERT_EQUAL_UINT32(TEST_FULL_ERASE_SECTORS - 1, cmdinfo->arg);
-        break;
-    case MMC_ERASE:
-        s_erase_arg = cmdinfo->arg;
-        break;
-    case MMC_SWITCH:
-        // sanitize, after the erase command
-        TEST_ASSERT_EQUAL_UINT32(EXT_CSD_SANITIZE_START, (cmdinfo->arg >> 16) & 0xff);
-        TEST_ASSERT_NOT_EQUAL(-1, s_erase_arg);
-        s_sanitize_count++;
-        break;
-    default:
-        TEST_FAIL_MESSAGE("unexpected command");
-    }
-    return ESP_OK;
-}
-
-static esp_err_t test_full_erase(bool is_mmc, uint8_t ext_csd_rev, uint8_t sec_feature)
-{
-    sdmmc_card_t card = {};
-    card.host.do_transaction = test_record_full_erase;
-    card.is_mmc = is_mmc;
-    card.ocr = SD_OCR_SDHC_CAP;
-    card.csd.sector_size = 512;
-    card.csd.capacity = TEST_FULL_ERASE_SECTORS;
-    card.ext_csd.rev = ext_csd_rev;
-    card.ext_csd.sec_feature = sec_feature;
-    s_erase_arg = -1;
-    s_sanitize_count = 0;
-    return sdmmc_full_erase(&card);
-}
-
-TEST_CASE("sdmmc full erase of an SD card", "[sdmmc]")
-{
-    TEST_ESP_OK(test_full_erase(false, 0, 0));
-    TEST_ASSERT_EQUAL(SDMMC_SD_ERASE_ARG, s_erase_arg);
-    TEST_ASSERT_EQUAL(0, s_sanitize_count);
-}
-
-TEST_CASE("sdmmc full erase of MMC with sanitize uses discard and sanitize", "[sdmmc]")
-{
-    TEST_ESP_OK(test_full_erase(true, EXT_CSD_REV_1_6, EXT_CSD_SEC_GB_CL_EN | EXT_CSD_SEC_SANITIZE));
-    TEST_ASSERT_EQUAL(SDMMC_MMC_DISCARD_ARG, s_erase_arg);
-    TEST_ASSERT_EQUAL(1, s_sanitize_count);
-}
-
-TEST_CASE("sdmmc full erase of MMC without sanitize uses trim", "[sdmmc]")
-{
-    TEST_ESP_OK(test_full_erase(true, EXT_CSD_REV_1_6, EXT_CSD_SEC_GB_CL_EN));
-    TEST_ASSERT_EQUAL(SDMMC_MMC_TRIM_ARG, s_erase_arg);
-    TEST_ASSERT_EQUAL(0, s_sanitize_count);
-}
-
-TEST_CASE("sdmmc full erase of MMC without discard uses trim", "[sdmmc]")
-{
-    TEST_ESP_OK(test_full_erase(true, EXT_CSD_REV_1_6 - 1, EXT_CSD_SEC_GB_CL_EN));
-    TEST_ASSERT_EQUAL(SDMMC_MMC_TRIM_ARG, s_erase_arg);
-    TEST_ASSERT_EQUAL(0, s_sanitize_count);
-}
-
-TEST_CASE("sdmmc full erase of MMC without sanitize and trim is not supported", "[sdmmc]")
-{
-    TEST_ESP_ERR(ESP_ERR_NOT_SUPPORTED, test_full_erase(true, EXT_CSD_REV_1_6, 0));
-    TEST_ASSERT_EQUAL(-1, s_erase_arg);
-    TEST_ASSERT_EQUAL(0, s_sanitize_count);
-}
-
-TEST_CASE("sdmmc blockdev converts byte ranges to sectors", "[sdmmc]")
-{
-    size_t start_sector;
-    size_t sector_count;
-
-    TEST_ESP_OK(sdmmc_blockdev_calculate_sectors(512, UINT64_C(0x100000000), 1024,
-                                                 &start_sector, &sector_count));
-    TEST_ASSERT_EQUAL_UINT32(8388608, start_sector);
-    TEST_ASSERT_EQUAL_UINT32(2, sector_count);
-
-    TEST_ESP_OK(sdmmc_blockdev_calculate_sectors(512, UINT64_C(0x100000000), 0,
-                                                 &start_sector, &sector_count));
-    TEST_ASSERT_EQUAL_UINT32(8388608, start_sector);
-    TEST_ASSERT_EQUAL_UINT32(0, sector_count);
-
-    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG,
-                      sdmmc_blockdev_calculate_sectors(512, 1, 512, NULL, NULL));
-    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG,
-                      sdmmc_blockdev_calculate_sectors(512, 0, 1, NULL, NULL));
-    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG,
-                      sdmmc_blockdev_calculate_sectors(0, 0, 512, NULL, NULL));
-    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_SIZE,
-                      sdmmc_blockdev_calculate_sectors(512, UINT64_MAX - 511, 512, NULL, NULL));
-}
-
-TEST_CASE("sdmmc extra, bdl interface test", "[sdcard]")
+TEST(sdmmc, test_bdl_interface)
 {
     sdmmc_card_t card;
     int slot = 1;
@@ -254,29 +69,12 @@ TEST_CASE("sdmmc extra, bdl interface test", "[sdcard]")
     sdmmc_test_sd_end(&card);
 }
 
-TEST_CASE("sdmmc extra, multiblock unaligned rw test", "[sdcard]")
+TEST_GROUP_RUNNER(sdmmc)
 {
-    sdmmc_card_t card;
-    int slot = 1;
-    int width = 1;
-    int freq_khz = SDMMC_FREQ_DEFAULT;
-    sdmmc_test_sd_skip_if_board_incompatible(slot, width, freq_khz, 0, 0);
-    sdmmc_test_sd_begin(slot, width, freq_khz, 0, &card);
-    sdmmc_test_rw_unaligned_buffer_multiblock(&card, 4);
-    sdmmc_test_sd_end(&card);
-}
-
-void setUp(void)
-{
-    unity_utils_record_free_mem();
-}
-
-void tearDown(void)
-{
-    unity_utils_evaluate_leaks_direct(TEST_MEMORY_LEAK_THRESHOLD);
+    RUN_TEST_CASE(sdmmc, test_bdl_interface)
 }
 
 void app_main(void)
 {
-    unity_run_menu();
+    UNITY_MAIN(sdmmc);
 }

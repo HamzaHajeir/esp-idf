@@ -2,9 +2,8 @@ menu "ESP-Driver:ISP Configurations"
     depends on SOC_ISP_SUPPORTED
 
     config ISP_ISR_IRAM_SAFE
-        bool "ISP driver ISR IRAM-Safe" if !SPI_FLASH_AUTO_SUSPEND
+        bool "ISP driver ISR IRAM-Safe"
         default n
-        select DW_GDMA_OBJ_DRAM_SAFE
         help
             Ensure the ISP driver ISR is IRAM-Safe. When enabled, the ISR handler
             will be available when the cache is disabled.

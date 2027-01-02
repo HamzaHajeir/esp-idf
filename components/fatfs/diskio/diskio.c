@@ -1,6 +1,6 @@
 /*-----------------------------------------------------------------------*/
 /* Low level disk I/O module skeleton for FatFs     (C)ChaN, 2016        */
-/* ESP-IDF port Copyright 2016-2026 Espressif Systems (Shanghai) PTE LTD */
+/* ESP-IDF port Copyright 2016-2025 Espressif Systems (Shanghai) PTE LTD */
 /*-----------------------------------------------------------------------*/
 /* If a working storage control module is available, it should be        */
 /* attached to the FatFs via a glue function rather than modifying it.   */
@@ -18,7 +18,6 @@
 #include "ff.h"
 
 static ff_diskio_impl_t * s_impls[FF_VOLUMES] = { NULL };
-static ff_diskio_impl_t s_impl_storage[FF_VOLUMES];
 
 #if FF_MULTI_PARTITION		/* Multiple partition configuration */
 PARTITION VolToPart[FF_VOLUMES] = {
@@ -69,14 +68,20 @@ void ff_diskio_register(BYTE pdrv, const ff_diskio_impl_t* discio_impl)
 {
     assert(pdrv < FF_VOLUMES);
 
-    s_impls[pdrv] = NULL;
+    if (s_impls[pdrv]) {
+        ff_diskio_impl_t* im = s_impls[pdrv];
+        s_impls[pdrv] = NULL;
+        free(im);
+    }
 
     if (!discio_impl) {
         return;
     }
 
-    memcpy(&s_impl_storage[pdrv], discio_impl, sizeof(ff_diskio_impl_t));
-    s_impls[pdrv] = &s_impl_storage[pdrv];
+    ff_diskio_impl_t * impl = (ff_diskio_impl_t *)malloc(sizeof(ff_diskio_impl_t));
+    assert(impl != NULL);
+    memcpy(impl, discio_impl, sizeof(ff_diskio_impl_t));
+    s_impls[pdrv] = impl;
 }
 
 DSTATUS ff_disk_initialize (BYTE pdrv)
@@ -100,34 +105,18 @@ DRESULT ff_disk_ioctl (BYTE pdrv, BYTE cmd, void* buff)
     return s_impls[pdrv]->ioctl(pdrv, cmd, buff);
 }
 
-#define FATFS_PACK_TIMESTAMP(year, month, day, hour, min, sec) \
-    (((DWORD)((year) - 1980) << 25) | \
-     ((DWORD)(month) << 21) | \
-     ((DWORD)(day) << 16) | \
-     ((DWORD)(hour) << 11) | \
-     ((DWORD)(min) << 5) | \
-     ((DWORD)(sec) >> 1))
-
-#define FATFS_TIMESTAMP_MIN FATFS_PACK_TIMESTAMP(1980, 1, 1, 0, 0, 0)
-#define FATFS_TIMESTAMP_MAX FATFS_PACK_TIMESTAMP(2107, 12, 31, 23, 59, 58)
-
 DWORD get_fattime(void)
 {
     time_t t = time(NULL);
     struct tm tmr;
-    if (localtime_r(&t, &tmr) == NULL) {
-        return t > 0 ? FATFS_TIMESTAMP_MAX : FATFS_TIMESTAMP_MIN;
-    }
-    if (tmr.tm_year > FATFS_TM_YEAR_MAX) {
-        return FATFS_TIMESTAMP_MAX;
-    }
-    if (tmr.tm_year < FATFS_TM_YEAR_MIN) {
-        // Preserve the month, day and time for clocks set before 1980.
-        tmr.tm_year = FATFS_TM_YEAR_MIN;
-    }
-
-    return FATFS_PACK_TIMESTAMP(tmr.tm_year + 1900, tmr.tm_mon + 1, tmr.tm_mday,
-                                tmr.tm_hour, tmr.tm_min, tmr.tm_sec);
+    localtime_r(&t, &tmr);
+    int year = tmr.tm_year < 80 ? 0 : tmr.tm_year - 80;
+    return    ((DWORD)(year) << 25)
+            | ((DWORD)(tmr.tm_mon + 1) << 21)
+            | ((DWORD)tmr.tm_mday << 16)
+            | (WORD)(tmr.tm_hour << 11)
+            | (WORD)(tmr.tm_min << 5)
+            | (WORD)(tmr.tm_sec >> 1);
 }
 
 bool ff_diskio_is_registered(BYTE ldrv)

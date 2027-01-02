@@ -2,7 +2,7 @@
 
 /*
  * SPDX-FileCopyrightText: 2017 Intel Corporation
- * SPDX-FileContributor: 2018-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileContributor: 2018-2021 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -80,7 +80,6 @@ static void timeout_handler(struct k_work *work)
     struct bt_mesh_model *model = NULL;
     struct bt_mesh_msg_ctx ctx = {0};
     uint32_t opcode = 0U;
-    bool post = false;
 
     BT_WARN("Receive configuration status message timeout");
 
@@ -95,16 +94,12 @@ static void timeout_handler(struct k_work *work)
             opcode = node->opcode;
             model = node->model;
             bt_mesh_client_free_node(node);
-            post = true;
+            bt_mesh_config_client_cb_evt_to_btc(
+                opcode, BTC_BLE_MESH_EVT_CONFIG_CLIENT_TIMEOUT, model, &ctx, NULL, 0);
         }
     }
 
     bt_mesh_mutex_unlock(&cfg_client_lock);
-
-    if (post) {
-        bt_mesh_config_client_cb_evt_to_btc(
-            opcode, BTC_BLE_MESH_EVT_CONFIG_CLIENT_TIMEOUT, model, &ctx, NULL, 0);
-    }
 }
 
 static void cfg_client_recv_status(struct bt_mesh_model *model,
@@ -114,9 +109,6 @@ static void cfg_client_recv_status(struct bt_mesh_model *model,
     bt_mesh_client_node_t *node = NULL;
     struct net_buf_simple buf = {0};
     uint8_t evt_type = 0xFF;
-    uint32_t opcode = 0U;
-    bt_mesh_client_publish_status_t publish = NULL;
-    bool post = false;
 
     BT_DBG("CfgClientRecvStatus");
 
@@ -131,7 +123,7 @@ static void cfg_client_recv_status(struct bt_mesh_model *model,
 
     bt_mesh_mutex_lock(&cfg_client_lock);
 
-    node = bt_mesh_is_client_recv_publish_msg_deferred(model, ctx, &buf, &publish);
+    node = bt_mesh_is_client_recv_publish_msg(model, ctx, &buf, true);
     if (!node) {
         BT_DBG("Unexpected Config Status 0x%04x", ctx->recv_op);
     } else {
@@ -194,20 +186,14 @@ static void cfg_client_recv_status(struct bt_mesh_model *model,
         }
 
         if (!k_delayed_work_free(&node->timer)) {
-            opcode = node->opcode;
+            uint32_t opcode = node->opcode;
             bt_mesh_client_free_node(node);
-            post = true;
+            bt_mesh_config_client_cb_evt_to_btc(
+                opcode, evt_type, model, ctx, (const uint8_t *)status, len);
         }
     }
 
     bt_mesh_mutex_unlock(&cfg_client_lock);
-
-    if (publish) {
-        publish(ctx->recv_op, model, ctx, &buf);
-    } else if (post) {
-        bt_mesh_config_client_cb_evt_to_btc(
-            opcode, evt_type, model, ctx, (const uint8_t *)status, len);
-    }
 
     switch (ctx->recv_op) {
     case OP_COMP_DATA_STATUS: {
@@ -484,8 +470,8 @@ static void hb_pub_status(struct bt_mesh_model *model,
     status.count   = net_buf_simple_pull_u8(buf);
     status.period  = net_buf_simple_pull_u8(buf);
     status.ttl     = net_buf_simple_pull_u8(buf);
-    status.feat    = net_buf_simple_pull_le16(buf);
-    status.net_idx = net_buf_simple_pull_le16(buf);
+    status.feat    = net_buf_simple_pull_u8(buf);
+    status.net_idx = net_buf_simple_pull_u8(buf);
 
     cfg_client_recv_status(model, ctx, &status, sizeof(struct bt_mesh_cfg_hb_sub_status));
 }
@@ -773,12 +759,6 @@ int bt_mesh_cfg_ttl_set(bt_mesh_client_common_param_t *param, uint8_t val)
 {
     BT_DBG("TTLSet, Val 0x%02x", val);
 
-    /* Per BLE Mesh spec, TTL 0x01 is prohibited and 0x80-0xFF are reserved */
-    if (val == 0x01 || val > 0x7F) {
-        BT_ERR("Invalid TTL value 0x%02x", val);
-        return -EINVAL;
-    }
-
     return send_msg_with_u8(param, OP_DEFAULT_TTL_SET, val);
 }
 
@@ -792,11 +772,6 @@ int bt_mesh_cfg_friend_get(bt_mesh_client_common_param_t *param)
 int bt_mesh_cfg_friend_set(bt_mesh_client_common_param_t *param, uint8_t val)
 {
     BT_DBG("FrndSet, Val 0x%02x", val);
-
-    if (val > 0x01) {
-        BT_ERR("InvalidFriendState 0x%02x", val);
-        return -EINVAL;
-    }
 
     return send_msg_with_u8(param, OP_FRIEND_SET, val);
 }
@@ -1492,7 +1467,6 @@ static int cfg_cli_deinit(struct bt_mesh_model *model)
         return -EINVAL;
     }
 
-    bt_mesh_mutex_lock(&cfg_client_lock);
     if (client->internal_data) {
         /* Remove items from the list */
         bt_mesh_client_clear_list(client->internal_data);
@@ -1501,7 +1475,8 @@ static int cfg_cli_deinit(struct bt_mesh_model *model)
         bt_mesh_free(client->internal_data);
         client->internal_data = NULL;
     }
-    bt_mesh_mutex_unlock(&cfg_client_lock);
+
+    bt_mesh_mutex_free(&cfg_client_lock);
 
     return 0;
 }

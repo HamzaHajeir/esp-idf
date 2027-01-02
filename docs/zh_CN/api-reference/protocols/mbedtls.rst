@@ -167,156 +167,6 @@ ESP-IDF 为 Mbed TLS 提供了基于预设的配置系统，用于简化设置�
     X.509 证书解析、验证和证书包管理。
 
 
-PSA ITS NVS 分区
------------------
-
-ESP-IDF 的 PSA 内部可信存储 (Internal Trusted Storage, ITS) 实现默认将 PSA ITS 数据（如持久化 PSA Crypto 密钥）存储在默认 NVS 分区 (``nvs``) 中。如需将这些数据存储在其他 NVS 分区中，例如将密钥与应用数据分开存放或对其加密，请调用 ``esp_psa_its_nvs.h`` 中声明的 ``esp_psa_its_set_custom_partition()``：
-
-.. code-block:: c
-
-    #include "nvs_flash.h"
-    #include "mbedtls/platform_util.h"
-    #include "esp_psa_its_nvs.h"
-
-    /* 在启动时、首次访问 PSA ITS 之前（例如使用持久化密钥之前）调用。
-     * sec_cfg 为 NVS 加密密钥，例如通过 nvs_flash_read_security_cfg_v2() 获取。 */
-    esp_err_t err = nvs_flash_secure_init_partition("psa_keys", &sec_cfg);
-    mbedtls_platform_zeroize(&sec_cfg, sizeof(sec_cfg));
-    if (err != ESP_OK) {
-        /* 按应用程序的策略处理，例如是否擦除该分区 */
-    }
-    psa_status_t status = esp_psa_its_set_custom_partition("psa_keys");
-    if (status != PSA_SUCCESS) {
-        /* 处理错误，参见下文的返回值说明 */
-    }
-
-仅当构建了基于 NVS 的 PSA ITS（即 ``nvs_flash`` 组件参与构建且目标不是 Linux）时，才会声明该函数。该函数的行为如下：
-
-- 该函数不会初始化分区。应用程序须先自行初始化分区：加密分区使用 ``nvs_flash_secure_init_partition()``，否则使用 ``nvs_flash_init_partition()``；并自行决定如何处理初始化错误，例如是否擦除分区（擦除会删除其中存储的 PSA 密钥）。在 PSA ITS 可能使用该分区期间，请勿反初始化该分区。
-- 如果启用了 :menuitem:`CONFIG_MBEDTLS_PSA_ITS_CUSTOM_PARTITION_ENCRYPTED_ONLY` （默认启用），该分区必须经过 NVS 加密，以 :cpp:func:`nvs_flash_partition_is_encrypted` 的结果为准。该选项会检查传给此函数的任何分区（包括 ``nvs``）；未调用此函数时 PSA ITS 所用的默认 ``nvs`` 分区不会被检查，因为其他组件也在使用该分区。该检查仅在调用此函数时进行一次：如果应用程序之后擦除了该分区（例如为从 ``ESP_ERR_NVS_NO_FREE_PAGES`` 中恢复），必须使用 ``nvs_flash_secure_init_partition()`` 而非 ``nvs_flash_init_partition()`` 重新初始化该分区。该选项与 :menuitem:`CONFIG_NVS_ENCRYPTION` 无关。关于如何获取 NVS 加密密钥，请参阅 :doc:`../storage/nvs_encryption`。
-- 每次启动只能设置一次分区；调用失败不计入次数，可以重试。在调用成功之前，失败的调用会阻止 PSA ITS 回退到 ``nvs``：使用 NVS 的 PSA ITS 调用将返回 ``PSA_ERROR_STORAGE_FAILURE``。首次通过 NVS 访问 PSA ITS 会在本次启动的剩余时间内固定所用分区，即使该次访问失败（例如 NVS 尚未初始化）也是如此（如未设置，则为默认 ``nvs`` 分区；由自定义存储后端处理的密钥不计在内），此后调用该函数将返回 ``PSA_ERROR_BAD_STATE``。
-- 返回值：标签为 ``NULL``、为空或过长时，返回 ``PSA_ERROR_INVALID_ARGUMENT``；分区已固定、另一调用正在同时设置分区，或 NVS 分区未初始化（包括标签未指向任何 NVS 分区）时，返回 ``PSA_ERROR_BAD_STATE``；要求加密但分区未经 NVS 加密时，返回 ``PSA_ERROR_NOT_PERMITTED``；无法查询 NVS 时，返回 ``PSA_ERROR_STORAGE_FAILURE``。
-
-.. warning::
-
-    在已存有持久化密钥的设备上选择其他分区（例如在固件更新之后）会导致现有密钥无法访问。这些密钥不会被自动迁移，其条目仍保留在原分区中且不会被擦除；如果这些条目不应保留在 flash 中，应用程序必须自行擦除。
-
-    同样，首次启动后请勿更改分区的 NVS 加密密钥。以不同密钥写入的条目将无法读取：此时该分区看起来为空，且 NVS 会在之后的写入中擦除这些条目。
-
-自定义分区可以与 :ref:`PSA ITS 自定义存储后端 <psa-its-custom-storage-backend>` 结合使用：此时，自定义后端范围之外的密钥 ID 将存储在自定义分区中。有关同时使用这两项功能的示例，请参阅 :example:`security/psa_its_custom_backend`。
-
-.. _psa-its-custom-storage-backend:
-
-PSA ITS 自定义存储后端
------------------------
-
-ESP-IDF 的 PSA 内部可信存储 (Internal Trusted Storage, ITS) 实现默认使用 NVS 作为持久化 PSA Crypto 密钥的存储后端。自定义存储后端功能允许将保留范围内的 PSA 密钥 ID 路由到用户提供的存储实现，而其他密钥继续使用 NVS。
-
-适用场景包括：
-
-- 某些密钥需要存储在不同的文件系统中（如 FATFS、SPIFFS、littlefs）
-- 密钥需要硬件保护的加密存储（例如通过 TEE 安全存储）
-- 不同类别的密钥需要使用不同的存储分区
-
-启用自定义后端
-^^^^^^^^^^^^^^^
-
-通过 ``menuconfig`` 在 ``Component Config`` > ``mbedTLS`` 中启用该功能：
-
-- :menuitem:`CONFIG_MBEDTLS_PSA_ITS_CUSTOM_STORAGE_BACKEND`：启用自定义存储后端
-- :menuitem:`CONFIG_MBEDTLS_PSA_ITS_CUSTOM_BACKEND_UID_MIN`：自定义密钥 ID 范围的起始值（默认 ``0x30000000``）
-- :menuitem:`CONFIG_MBEDTLS_PSA_ITS_CUSTOM_BACKEND_UID_MAX`：自定义密钥 ID 范围的结束值（默认 ``0x3FFFFFFF``）
-
-配置范围内的 PSA 密钥 ID 会被路由到已注册的后端。其他所有密钥 ID 继续使用默认的 NVS 后端；如果通过 ``esp_psa_its_set_custom_partition()`` 设置了分区，则使用该分区。
-
-自定义后端要求构建中包含 ``nvs_flash`` 组件：请将其添加到某个组件（如 ``main``）的 ``REQUIRES`` 或 ``PRIV_REQUIRES`` 中。如果缺少 ``nvs_flash``，构建将报错失败。该选项在 Linux 目标上不可用。
-
-实现自定义后端
-^^^^^^^^^^^^^^^
-
-实现 ``esp_psa_its_custom_ops_t`` 回调结构体，并在使用自定义范围内的 PSA Crypto 密钥之前进行注册：
-
-.. code-block:: c
-
-    #include "esp_psa_its.h"
-
-    static psa_status_t my_set(void *ctx, const psa_storage_uid_t uid,
-                               const uint32_t data_length, const void *p_data,
-                               const psa_storage_create_flags_t create_flags)
-    {
-        /* 存储 uid 对应的 blob */
-    }
-
-    static psa_status_t my_get(void *ctx, const psa_storage_uid_t uid,
-                               const uint32_t data_offset, const uint32_t data_length,
-                               void *p_data, size_t *p_data_length)
-    {
-        /* 读取 uid 对应的 blob */
-    }
-
-    static psa_status_t my_get_info(void *ctx, const psa_storage_uid_t uid,
-                                    struct psa_storage_info_t *p_info)
-    {
-        /* 返回 uid 对应 blob 的大小和标志位 */
-    }
-
-    static psa_status_t my_remove(void *ctx, const psa_storage_uid_t uid)
-    {
-        /* 删除 uid 对应的 blob */
-    }
-
-    static esp_psa_its_custom_ops_t my_ops = {
-        .set      = my_set,
-        .get      = my_get,
-        .get_info = my_get_info,
-        .remove   = my_remove,
-        .ctx      = NULL,  /* 可选的用户上下文 */
-    };
-
-    /* 在使用自定义范围内的 PSA 密钥之前注册 */
-    esp_psa_its_register_custom_backend(&my_ops);
-
-回调函数的签名与 PSA ITS API 保持一致。每个回调接收原始的 ``psa_storage_uid_t``\ （而非字符串），允许实现根据数值型密钥 ID 进行路由决策。``ctx`` 指针会作为第一个参数传递给每个回调。
-
-.. note::
-
-    只有持久化密钥会经过 ITS 层。PSA 要求持久化密钥必须调用 ``psa_set_key_id()``，因此应用程序始终可以控制分配哪些密钥 ID，进而决定它们落在哪个范围内。
-
-    如有需要，后端实现需自行处理 ``psa_storage_create_flags_t`` 的语义。
-
-处理 PSA 密钥文件格式
-^^^^^^^^^^^^^^^^^^^^^^
-
-通过 ``psa_its_set()`` / ``psa_its_get()`` 传输的字节流采用 Mbed TLS `存储规范 <https://github.com/Mbed-TLS/TF-PSA-Crypto/blob/development/docs/architecture/mbed-crypto-storage-specification.md>`__\ 中描述的 PSA 持久密钥文件格式。原样存储该 blob 的后端无需查看其内容；在写入时剥离头部以节省空间，或在读取时合成 blob 的后端（例如，将预配置的硬件密钥暴露为持久 PSA 密钥）则需要自行构造或解析。
-
-为此，ESP-IDF 在 ``esp_psa_key_file.h`` 中提供以下辅助函数：
-
-- :cpp:func:`esp_psa_key_file_pack` —— 将 ``psa_key_attributes_t`` 结构和原始密钥字节封装为密钥 blob。
-- :cpp:func:`esp_psa_key_file_unpack` —— 将密钥 blob 解析回属性以及指向密钥字节段的指针。
-- :cpp:func:`esp_psa_key_file_size` —— 根据给定的密钥字节长度返回 blob 的总大小。
-
-这些辅助函数直接实现规范文档中描述的字节布局，不依赖任何 Mbed TLS 内部函数。例如，仅存储内部密钥字节的后端可以在读取时重建 blob：
-
-.. code-block:: c
-
-    #include "esp_psa_key_file.h"
-
-    psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
-    psa_set_key_lifetime(&attr, PSA_KEY_LIFETIME_PERSISTENT);
-    psa_set_key_type(&attr, PSA_KEY_TYPE_AES);
-    psa_set_key_bits(&attr, key_data_len * 8);
-    psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_ENCRYPT | PSA_KEY_USAGE_DECRYPT);
-    psa_set_key_algorithm(&attr, PSA_ALG_CBC_NO_PADDING);
-
-    size_t blob_size = esp_psa_key_file_size(key_data_len);
-    uint8_t *blob = calloc(1, blob_size);
-    size_t written = 0;
-    esp_psa_key_file_pack(&attr, key_data, key_data_len, blob, blob_size, &written);
-    /* blob 现在包含完整的 PSA 持久密钥文件；按 psa_its_get() 的 offset/length
-     * 参数将所请求的窗口复制到 p_data。 */
-
-完整的可运行示例（使用自定义 NVS 命名空间作为自定义后端）请参考 :example:`security/psa_its_custom_backend`。
-
 应用示例
 --------
 
@@ -326,63 +176,69 @@ ESP-IDF 中的示例使用 :doc:`/api-reference/protocols/esp_tls`，为访问�
 
 如需直接使用 Mbed TLS API，请参考示例 :example:`protocols/https_mbedtls`。该示例演示了如何用 Mbed TLS 创建 HTTPS 连接。具体做法是配置安全的套接字，并使用证书包进行验证。
 
-:example:`protocols/smtp_client` 示例演示了如何使用 Mbed TLS API，通过带有 STARTTLS 的 SMTP 发送电子邮件（包括附件）。
+
+替代方案
+--------
+
+:doc:`/api-reference/protocols/esp_tls` 是底层 SSL/TLS 库的抽象层，因此可以选择使用 Mbed TLS 或 wolfSSL 作为底层库。默认情况下，仅 Mbed TLS 可在 ESP-IDF 中使用，而 wolfSSL 在 `<https://github.com/espressif/esp-wolfSSL>`_ 公开，还提供了上游子模块指针的相关信息。
+
+如需了解更多相关信息或比较 Mbed TLS 和 wolfSSL，请参考文档 :ref:`ESP-TLS：底层 SSL/TLS 库选择 <esp_tls_wolfssl>`。
 
 
 重要配置
 --------
 
-Mbed TLS 配置系统支持预设配置。``Component Config`` > ``mbedTLS`` 中的部分重要配置选项如下所示。点击 :menuitem:`此处 <CONFIG_MBEDTLS_MEM_ALLOC_MODE>` 获取完整配置选项列表。
+Mbed TLS 配置系统支持预设配置。``Component Config`` > ``mbedTLS`` 中的部分重要配置选项如下所示。点击 :ref:`此处 <CONFIG_MBEDTLS_MEM_ALLOC_MODE>` 获取完整配置选项列表。
 
 **核心配置：**
 
 .. list::
 
-    :SOC_SHA_SUPPORTED: - :menuitem:`CONFIG_MBEDTLS_HARDWARE_SHA`：支持硬件 SHA 加速
-    :SOC_AES_SUPPORTED: - :menuitem:`CONFIG_MBEDTLS_HARDWARE_AES`：支持硬件 AES 加速
-    :SOC_MPI_SUPPORTED: - :menuitem:`CONFIG_MBEDTLS_HARDWARE_MPI`：支持硬件 MPI（大数）加速
-    :SOC_ECC_SUPPORTED: - :menuitem:`CONFIG_MBEDTLS_HARDWARE_ECC`：支持硬件 ECC 加速
-    - :menuitem:`CONFIG_MBEDTLS_MEM_ALLOC_MODE`：内存分配策略（内部/外部/自定义）
-    - :menuitem:`CONFIG_MBEDTLS_ASYMMETRIC_CONTENT_LEN`：用于内存优化的非对称输入/输出片段长度
-    - :menuitem:`CONFIG_MBEDTLS_DYNAMIC_BUFFER`：启用动态 TX/RX buffer 分配
-    - :menuitem:`CONFIG_MBEDTLS_DEBUG`：启用 mbedTLS 调试（有助于调试）
+    :SOC_SHA_SUPPORTED: - :ref:`CONFIG_MBEDTLS_HARDWARE_SHA`：支持硬件 SHA 加速
+    :SOC_AES_SUPPORTED: - :ref:`CONFIG_MBEDTLS_HARDWARE_AES`：支持硬件 AES 加速
+    :SOC_MPI_SUPPORTED: - :ref:`CONFIG_MBEDTLS_HARDWARE_MPI`：支持硬件 MPI（大数）加速
+    :SOC_ECC_SUPPORTED: - :ref:`CONFIG_MBEDTLS_HARDWARE_ECC`：支持硬件 ECC 加速
+    - :ref:`CONFIG_MBEDTLS_MEM_ALLOC_MODE`：内存分配策略（内部/外部/自定义）
+    - :ref:`CONFIG_MBEDTLS_ASYMMETRIC_CONTENT_LEN`：用于内存优化的非对称输入/输出片段长度
+    - :ref:`CONFIG_MBEDTLS_DYNAMIC_BUFFER`：启用动态 TX/RX buffer 分配
+    - :ref:`CONFIG_MBEDTLS_DEBUG`：启用 mbedTLS 调试（有助于调试）
 
 **TLS 协议配置：**
 
 .. list::
 
-    - :menuitem:`CONFIG_MBEDTLS_TLS_ENABLED`：启用 TLS 协议支持
-    - :menuitem:`CONFIG_MBEDTLS_SSL_PROTO_TLS1_2`：支持 TLS 1.2（推荐）
-    - :menuitem:`CONFIG_MBEDTLS_SSL_PROTO_TLS1_3`：支持 TLS 1.3（最新标准）
-    - :menuitem:`CONFIG_MBEDTLS_SSL_PROTO_DTLS`：支持基于 UDP 的 DTLS
-    - :menuitem:`CONFIG_MBEDTLS_CLIENT_SSL_SESSION_TICKETS`：支持 TLS 会话恢复（客户端会话票据）
-    - :menuitem:`CONFIG_MBEDTLS_SERVER_SSL_SESSION_TICKETS`：支持 TLS 会话恢复（服务器会话票据）
-    - :menuitem:`CONFIG_MBEDTLS_SSL_ALPN`：支持应用层协议协商
-    - :menuitem:`CONFIG_MBEDTLS_SSL_SERVER_NAME_INDICATION`：支持服务器名称指示 (SNI)
+    - :ref:`CONFIG_MBEDTLS_TLS_ENABLED`：启用 TLS 协议支持
+    - :ref:`CONFIG_MBEDTLS_SSL_PROTO_TLS1_2`：支持 TLS 1.2（推荐）
+    - :ref:`CONFIG_MBEDTLS_SSL_PROTO_TLS1_3`：支持 TLS 1.3（最新标准）
+    - :ref:`CONFIG_MBEDTLS_SSL_PROTO_DTLS`：支持基于 UDP 的 DTLS
+    - :ref:`CONFIG_MBEDTLS_CLIENT_SSL_SESSION_TICKETS`：支持 TLS 会话恢复（客户端会话票据）
+    - :ref:`CONFIG_MBEDTLS_SERVER_SSL_SESSION_TICKETS`：支持 TLS 会话恢复（服务器会话票据）
+    - :ref:`CONFIG_MBEDTLS_SSL_ALPN`：支持应用层协议协商
+    - :ref:`CONFIG_MBEDTLS_SSL_SERVER_NAME_INDICATION`：支持服务器名称指示 (SNI)
 
 **证书支持：**
 
 .. list::
 
-    - :menuitem:`CONFIG_MBEDTLS_CERTIFICATE_BUNDLE`：支持受信任的根证书包（详情请参阅 :doc:`/api-reference/protocols/esp_crt_bundle`）
-    - :menuitem:`CONFIG_MBEDTLS_X509_USE_C`：启用 X.509 证书支持
-    - :menuitem:`CONFIG_MBEDTLS_PEM_PARSE_C`：读取并解析 PEM 格式的证书
-    - :menuitem:`CONFIG_MBEDTLS_PEM_WRITE_C`：编写 PEM 格式的证书
-    - :menuitem:`CONFIG_MBEDTLS_X509_CRT_PARSE_C`：解析 X.509 证书
-    - :menuitem:`CONFIG_MBEDTLS_X509_CRL_PARSE_C`：解析 X.509 证书吊销列表
+    - :ref:`CONFIG_MBEDTLS_CERTIFICATE_BUNDLE`：支持受信任的根证书包（详情请参阅 :doc:`/api-reference/protocols/esp_crt_bundle`）
+    - :ref:`CONFIG_MBEDTLS_X509_USE_C`：启用 X.509 证书支持
+    - :ref:`CONFIG_MBEDTLS_PEM_PARSE_C`：读取并解析 PEM 格式的证书
+    - :ref:`CONFIG_MBEDTLS_PEM_WRITE_C`：编写 PEM 格式的证书
+    - :ref:`CONFIG_MBEDTLS_X509_CRT_PARSE_C`：解析 X.509 证书
+    - :ref:`CONFIG_MBEDTLS_X509_CRL_PARSE_C`：解析 X.509 证书吊销列表
 
 **加密算法：**
 
 .. list::
 
-    - :menuitem:`CONFIG_MBEDTLS_AES_C`：支持 AES 块密码
-    - :menuitem:`CONFIG_MBEDTLS_RSA_C`：RSA 公钥密码系统
-    - :menuitem:`CONFIG_MBEDTLS_ECP_C`：支持椭圆曲线密码学
-    - :menuitem:`CONFIG_MBEDTLS_ECDSA_C`：椭圆曲线数字签名算法
-    - :menuitem:`CONFIG_MBEDTLS_ECDH_C`：椭圆曲线 Diffie-Hellman 密钥交换
-    - :menuitem:`CONFIG_MBEDTLS_SHA256_C`：SHA-256 哈希函数
-    - :menuitem:`CONFIG_MBEDTLS_SHA512_C`：SHA-512 哈希函数
-    - :menuitem:`CONFIG_MBEDTLS_GCM_C`：Galois/Counter 模式用于认证加密
+    - :ref:`CONFIG_MBEDTLS_AES_C`：支持 AES 块密码
+    - :ref:`CONFIG_MBEDTLS_RSA_C`：RSA 公钥密码系统
+    - :ref:`CONFIG_MBEDTLS_ECP_C`：支持椭圆曲线密码学
+    - :ref:`CONFIG_MBEDTLS_ECDSA_C`：椭圆曲线数字签名算法
+    - :ref:`CONFIG_MBEDTLS_ECDH_C`：椭圆曲线 Diffie-Hellman 密钥交换
+    - :ref:`CONFIG_MBEDTLS_SHA256_C`：SHA-256 哈希函数
+    - :ref:`CONFIG_MBEDTLS_SHA512_C`：SHA-512 哈希函数
+    - :ref:`CONFIG_MBEDTLS_GCM_C`：Galois/Counter 模式用于认证加密
 
 .. note::
 
@@ -433,24 +289,20 @@ Mbed TLS 配置系统支持预设配置。``Component Config`` > ``mbedTLS`` 中
       - NA
       - 42196 B
     * - 启用 SSL 动态 buffer 长度
-      - :menuitem:`CONFIG_MBEDTLS_SSL_VARIABLE_BUFFER_LENGTH`
+      - :ref:`CONFIG_MBEDTLS_SSL_VARIABLE_BUFFER_LENGTH`
       -  42120 B
     * - 禁用保留对端证书
-      - :menuitem:`CONFIG_MBEDTLS_SSL_KEEP_PEER_CERTIFICATE`
+      - :ref:`CONFIG_MBEDTLS_SSL_KEEP_PEER_CERTIFICATE`
       - 38533 B
     * - 启用动态 TX/RX buffer
-      - :menuitem:`CONFIG_MBEDTLS_DYNAMIC_BUFFER`
-        :menuitem:`CONFIG_MBEDTLS_DYNAMIC_FREE_CONFIG_DATA`
-        ::menuitem:`CONFIG_MBEDTLS_DYNAMIC_FREE_CA_CERT`
+      - :ref:`CONFIG_MBEDTLS_DYNAMIC_BUFFER`
+        :ref:`CONFIG_MBEDTLS_DYNAMIC_FREE_CONFIG_DATA`
+        ::ref:`CONFIG_MBEDTLS_DYNAMIC_FREE_CA_CERT`
       - 22013 B
 
 .. note::
 
     这些值会随着配置选项和 Mbed TLS 版本的变化而变化。
-
-.. note::
-
-    :menuitem:`CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_CROSS_SIGNED_VERIFY` 默认启用。如果无需支持交叉签名证书链，禁用该选项可将 TLS 握手期间的堆内存峰值降低约 1 KB，但代价是 flash 中的证书包体积会增大。详情请参阅 :doc:`/api-reference/protocols/esp_crt_bundle`。
 
 
 减小固件大小
@@ -459,5 +311,5 @@ Mbed TLS 配置系统支持预设配置。``Component Config`` > ``mbedTLS`` 中
 在 ``Component Config`` > ``mbedTLS`` 配置中，多个 Mbed TLS 功能已默认启用。如无需使用，可以禁用以减小固件大小。详情请参阅 :ref:`最小化固件大小 <minimizing_binary_mbedtls>`。
 
 
-.. _`API Reference`: https://mbed-tls.readthedocs.io/projects/api/en/v4.1.2/
+.. _`API Reference`: https://mbed-tls.readthedocs.io/projects/api/en/v3.6.5/
 .. _`Knowledge Base`: https://mbed-tls.readthedocs.io/en/latest/kb/

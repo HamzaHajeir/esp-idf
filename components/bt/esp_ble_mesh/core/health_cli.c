@@ -2,7 +2,7 @@
 
 /*
  * SPDX-FileCopyrightText: 2017 Intel Corporation
- * SPDX-FileContributor: 2018-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileContributor: 2018-2021 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -38,7 +38,6 @@ static void timeout_handler(struct k_work *work)
     struct bt_mesh_model *model = NULL;
     struct bt_mesh_msg_ctx ctx = {0};
     uint32_t opcode = 0U;
-    bool post = false;
 
     BT_WARN("Receive health status message timeout");
 
@@ -53,16 +52,12 @@ static void timeout_handler(struct k_work *work)
             opcode = node->opcode;
             model = node->model;
             bt_mesh_client_free_node(node);
-            post = true;
+            bt_mesh_health_client_cb_evt_to_btc(
+                opcode, BTC_BLE_MESH_EVT_HEALTH_CLIENT_TIMEOUT, model, &ctx, NULL, 0);
         }
     }
 
     bt_mesh_mutex_unlock(&health_client_lock);
-
-    if (post) {
-        bt_mesh_health_client_cb_evt_to_btc(
-            opcode, BTC_BLE_MESH_EVT_HEALTH_CLIENT_TIMEOUT, model, &ctx, NULL, 0);
-    }
 }
 
 static void health_client_recv_status(struct bt_mesh_model *model,
@@ -72,9 +67,6 @@ static void health_client_recv_status(struct bt_mesh_model *model,
     bt_mesh_client_node_t *node = NULL;
     struct net_buf_simple buf = {0};
     uint8_t evt_type = 0xFF;
-    uint32_t opcode = 0U;
-    bt_mesh_client_publish_status_t publish = NULL;
-    bool post = false;
 
     BT_DBG("HealthClientRecvStatus");
 
@@ -89,7 +81,7 @@ static void health_client_recv_status(struct bt_mesh_model *model,
 
     bt_mesh_mutex_lock(&health_client_lock);
 
-    node = bt_mesh_is_client_recv_publish_msg_deferred(model, ctx, &buf, &publish);
+    node = bt_mesh_is_client_recv_publish_msg(model, ctx, &buf, true);
     if (!node) {
         BT_DBG("Unexpected Health Status 0x%04x", ctx->recv_op);
     } else {
@@ -112,20 +104,14 @@ static void health_client_recv_status(struct bt_mesh_model *model,
         }
 
         if (!k_delayed_work_free(&node->timer)) {
-            opcode = node->opcode;
+            uint32_t opcode = node->opcode;
             bt_mesh_client_free_node(node);
-            post = true;
+            bt_mesh_health_client_cb_evt_to_btc(
+                opcode, evt_type, model, ctx, (const uint8_t *)status, len);
         }
     }
 
     bt_mesh_mutex_unlock(&health_client_lock);
-
-    if (publish) {
-        publish(ctx->recv_op, model, ctx, &buf);
-    } else if (post) {
-        bt_mesh_health_client_cb_evt_to_btc(
-            opcode, evt_type, model, ctx, (const uint8_t *)status, len);
-    }
 
     switch (ctx->recv_op) {
     case OP_HEALTH_FAULT_STATUS: {
@@ -284,7 +270,7 @@ int bt_mesh_health_fault_test(bt_mesh_client_common_param_t *param,
 {
     BLE_MESH_MODEL_BUF_DEFINE(msg, OP_HEALTH_FAULT_TEST, 3);
 
-    BT_DBG("HealthFaultTest, CID 0x%04x TestID 0x%02x NeedAck %u", cid, test_id, need_ack);
+    BT_DBG("HealthFaultTest, CID 0x%04x TestID 0x%04x NeedAck %u", cid, test_id, need_ack);
 
     bt_mesh_model_msg_init(&msg, need_ack ? OP_HEALTH_FAULT_TEST : OP_HEALTH_FAULT_TEST_UNREL);
     net_buf_simple_add_u8(&msg, test_id);
@@ -381,7 +367,6 @@ static int health_cli_deinit(struct bt_mesh_model *model)
         return -EINVAL;
     }
 
-    bt_mesh_mutex_lock(&health_client_lock);
     if (client->internal_data) {
         /* Remove items from the list */
         bt_mesh_client_clear_list(client->internal_data);
@@ -390,7 +375,8 @@ static int health_cli_deinit(struct bt_mesh_model *model)
         bt_mesh_free(client->internal_data);
         client->internal_data = NULL;
     }
-    bt_mesh_mutex_unlock(&health_client_lock);
+
+    bt_mesh_mutex_free(&health_client_lock);
 
     return 0;
 }

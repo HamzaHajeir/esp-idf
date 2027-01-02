@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2021-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2021-2022 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -175,10 +175,8 @@ size_t esp_partition_get_total_time(void);
  * @brief Initializes emulation of lost power failure in write/erase operations
  *
  * Function initializes down counter emulating power off failure during write / erase operations.
- * A write or erase succeeds only when the remaining count is non-zero and at least the cycles
- * needed. After a successful operation the counter may reach 0, causing the next write / erase
- * operation to fail. Once an operation fails, failure emulation is disabled (counter reset to
- * SIZE_MAX). Initial state of down counter is disabled.
+ * Once this counter reaches 0, actual as well as all subsequent write / erase operations fail
+ * Initial state of down counter is disabled.
  *
  * @param[in] count Number of remaining write / erase cycles before emulated failure. Call with SIZE_MAX to disable failure emulation.
  * @param[in] mode Controls whether remaining cycles are applied to erase, write or both operations
@@ -198,7 +196,6 @@ void esp_partition_fail_after(size_t count, uint8_t mode);
  *
  * @return
  *      - count of erase operations performed on virtual emulated sector
- *      - 0 if sector is out of range or per-sector stats are not allocated
  *
 */
 size_t esp_partition_get_sector_erase_count(size_t sector);

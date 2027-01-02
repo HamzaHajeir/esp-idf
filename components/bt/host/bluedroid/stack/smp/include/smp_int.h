@@ -320,9 +320,7 @@ typedef struct {
     UINT8           local_r_key;
 
     BT_OCTET16      tk;
-    BT_OCTET16      ltk;              /* local/generated LTK */
-    BT_OCTET16      peer_ltk;         /* peer-provided LTK from ENCRYPT_INFO */
-    BOOLEAN         peer_enc_info_rcvd;
+    BT_OCTET16      ltk;
     UINT16          div;
     BT_OCTET16      csrk;  /* storage for local CSRK */
     UINT16          ediv;
@@ -340,12 +338,6 @@ typedef struct {
     UINT32          static_passkey;
     BOOLEAN         accept_specified_sec_auth;
     tSMP_AUTH_REQ   origin_loc_auth_req;
-#if (BLE_INCLUDED == TRUE && BLE_SMP_HARDENED_REPAIRING == TRUE)
-    BOOLEAN         sec_req_rcvd;       /* peer asked for security through a Security Request */
-    tSMP_AUTH_REQ   sec_req_auth_req;   /* AuthReq of that Security Request, peer_auth_req gets
-                                           overwritten by the Pairing Response that follows */
-    BOOLEAN         keep_bond_on_fail;  /* set when smp_repairing_is_allowed() refuses the procedure */
-#endif
 } tSMP_CB;
 
 /* Server Action functions are of this type */
@@ -444,7 +436,6 @@ extern void smp_send_ltk_reply(tSMP_CB *p_cb, tSMP_INT_DATA *p_data);
 extern void smp_proc_pair_cmd(tSMP_CB *p_cb, tSMP_INT_DATA *p_data);
 extern void smp_pair_terminate(tSMP_CB *p_cb, tSMP_INT_DATA *p_data);
 extern void smp_idle_terminate(tSMP_CB *p_cb, tSMP_INT_DATA *p_data);
-extern void smp_le_idle_disconnect(tSMP_CB *p_cb, tSMP_INT_DATA *p_data);
 extern void smp_send_pair_rsp(tSMP_CB *p_cb, tSMP_INT_DATA *p_data);
 extern void smp_key_distribution(tSMP_CB *p_cb, tSMP_INT_DATA *p_data);
 extern void smp_proc_srk_info(tSMP_CB *p_cb, tSMP_INT_DATA *p_data);
@@ -468,7 +459,7 @@ extern void smp_process_secure_connection_long_term_key(void);
 extern void smp_set_local_oob_keys(tSMP_CB *p_cb, tSMP_INT_DATA *p_data);
 extern void smp_set_local_oob_random_commitment(tSMP_CB *p_cb, tSMP_INT_DATA *p_data);
 extern void smp_set_derive_link_key(tSMP_CB *p_cb, tSMP_INT_DATA *p_data);
-extern BOOLEAN smp_derive_link_key_from_long_term_key(tSMP_CB *p_cb, tSMP_INT_DATA *p_data);
+extern void smp_derive_link_key_from_long_term_key(tSMP_CB *p_cb, tSMP_INT_DATA *p_data);
 extern void smp_br_process_pairing_command(tSMP_CB *p_cb, tSMP_INT_DATA *p_data);
 extern void smp_br_process_security_grant(tSMP_CB *p_cb, tSMP_INT_DATA *p_data);
 extern void smp_br_process_slave_keys_response(tSMP_CB *p_cb, tSMP_INT_DATA *p_data);
@@ -488,7 +479,6 @@ extern BOOLEAN smp_send_cmd(UINT8 cmd_code, tSMP_CB *p_cb);
 extern void smp_cb_cleanup(tSMP_CB *p_cb);
 extern void smp_reset_control_value(tSMP_CB *p_cb);
 extern void smp_proc_pairing_cmpl(tSMP_CB *p_cb);
-extern UINT32 smp_get_pairing_cmpl_seq(void);
 extern void smp_convert_string_to_tk(BT_OCTET16 tk, UINT32 passkey);
 extern void smp_mask_enc_key(UINT8 loc_enc_size, UINT8 *p_data);
 extern void smp_rsp_timeout(TIMER_LIST_ENT *p_tle);
@@ -497,9 +487,6 @@ extern BOOLEAN smp_encrypt_data (UINT8 *key, UINT8 key_len,
                                  UINT8 *plain_text, UINT8 pt_len,
                                  tSMP_ENC *p_out);
 extern BOOLEAN smp_command_has_invalid_parameters(tSMP_CB *p_cb);
-#if (BLE_INCLUDED == TRUE && BLE_SMP_HARDENED_REPAIRING == TRUE)
-extern BOOLEAN smp_repairing_is_allowed(tSMP_CB *p_cb, UINT8 *p_reason);
-#endif
 extern void smp_reject_unexpected_pairing_command(BD_ADDR bd_addr);
 extern tSMP_ASSO_MODEL smp_select_association_model(tSMP_CB *p_cb);
 extern void smp_reverse_array(UINT8 *arr, UINT8 len);
@@ -523,7 +510,7 @@ extern void smp_generate_passkey (tSMP_CB *p_cb, tSMP_INT_DATA *p_data);
 extern void smp_generate_rand_cont(tSMP_CB *p_cb, tSMP_INT_DATA *p_data);
 extern void smp_create_private_key(tSMP_CB *p_cb, tSMP_INT_DATA *p_data);
 extern void smp_use_oob_private_key(tSMP_CB *p_cb, tSMP_INT_DATA *p_data);
-extern BOOLEAN smp_compute_dhkey(tSMP_CB *p_cb);
+extern void smp_compute_dhkey(tSMP_CB *p_cb);
 extern void smp_calculate_local_commitment(tSMP_CB *p_cb);
 extern void smp_calculate_peer_commitment(tSMP_CB *p_cb, BT_OCTET16 output_buf);
 extern void smp_calculate_numeric_comparison_display_number(tSMP_CB *p_cb, tSMP_INT_DATA *p_data);

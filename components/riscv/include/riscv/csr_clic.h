@@ -1,12 +1,11 @@
 /*
- * SPDX-FileCopyrightText: 2025-2026 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2025 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
 #pragma once
 
 #include "soc/interrupt_reg.h"
-#include "riscv/encoding.h"
 #include "soc/soc_caps.h"
 
 #if SOC_INT_CLIC_SUPPORTED
@@ -32,24 +31,16 @@
 /**
  * @brief CSR to set the interrupt jump table address is MTVT.
  */
-#define MTVT_CSR            CSR_MTVT
-#define UTVT_CSR            CSR_UTVT
-#define MSCRATCHCSW_CSR     CSR_MSCRATCHCSW
+#define MTVT_CSR    0x307
+#define UTVT_CSR    0x007
 
 #if INTTHRESH_STANDARD
 
 /* The ESP32-C5 (MP), C61, H4 and P4 (since REV2) use the standard CLIC specification, for example, it defines the mintthresh CSR */
-/* Numbers of the CLIC specification v0.9. riscv-isa-sim has other numbers for mintstatus and uintstatus, and has no
- * mintthresh and uintthresh. */
-#define CSR_MINTSTATUS      0xFB1
-#define CSR_UINTSTATUS      0xCB1
-#define CSR_MINTTHRESH      0x347
-#define CSR_UINTTHRESH      0x047
-
-#define MINTSTATUS_CSR      CSR_MINTSTATUS
-#define UINTSTATUS_CSR      CSR_UINTSTATUS
-#define MINTTHRESH_CSR      CSR_MINTTHRESH
-#define UINTTHRESH_CSR      CSR_UINTTHRESH
+#define MINTSTATUS_CSR      0xFB1
+#define UINTSTATUS_CSR      0xCB1
+#define MINTTHRESH_CSR      0x347
+#define UINTTHRESH_CSR      0x047
 
 #elif !defined(MINTSTATUS_CSR)
     #error "Non-standard CLIC CSRs must be defined for the current target!"
@@ -72,12 +63,6 @@
  */
 #define MINTSTATUS_MIL_S        24
 #define MINTSTATUS_MIL_V        0xFF
-/* In the uintstatus CSR, the `uil` field is in bits [7:0] */
-#define UINTSTATUS_UIL_S        0
-#define UINTSTATUS_UIL_V        0xFF
-/* In the ucause CSR, the previous interrupt level (`upil`) is in bits [23:16] */
-#define UCAUSE_UPIL_S           16
-#define UCAUSE_UPIL_V           0xFF
 
 
 #if INTTHRESH_STANDARD
@@ -89,9 +74,6 @@
 
     /* Helper macro to translate a CLIC status threshold bits to an absolute interrupt level */
     #define CLIC_STATUS_TO_INT(status)      (BYTE_TO_NLBITS((status >> MINTSTATUS_MIL_S) & MINTSTATUS_MIL_V))
-
-    /* Helper macro to translate the uintstatus CSR to an absolute U-mode interrupt level */
-    #define CLIC_USTATUS_TO_INT(status)     (BYTE_TO_NLBITS(((status) >> UINTSTATUS_UIL_S) & UINTSTATUS_UIL_V))
 #else
     /* For the non-standard intthresh implementation the threshold is stored in the upper 8 bits of CLIC_CPU_INT_THRESH reg */
     /* Helper macro to translate absolute interrupt level to CLIC interrupt threshold bits in the mintthresh reg */
